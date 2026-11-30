@@ -103,13 +103,13 @@ def _supplement_like(wb):
     ws = wb.active; ws.title = "Women CSP Aug-26"
     ws.append(["Women CSP roster — August 2026"]); ws.append(["Region:", "Patna"]); ws.append([])
     ws.append(["Sl No", "CSP ID", "CSP Name", "Txn Count Aug-26", "Total Login Day Aug-26", "Status"])
-    ws.append([1, "Other issue", "Sample Agent", 573, 22, "Active"])
-    ws.append([2, "1A859006", "SAMPLE AGENT", 0, None, None])
+    ws.append([1, "Other issue", "Khushbu Khushbu", 573, 22, "Active"])
+    ws.append([2, "1A850687", "KHUSHBU KHUSHBU", 0, None, None])
     ws.append([3, 12345678, "Asha", 1e3, 20.5, dt.date(2026, 8, 31)])
     ws.append([None, None, None, None, None, None])
     ws.append(["Total", None, None, "=SUM(D5:D7)", None, None])
     wb.create_sheet("BC Payment Status").append(["CSP Code", "TOTAL COMM", "PENALTY AMOUNT"])
-    wb["BC Payment Status"].append(["1A859006", 1234.5678, 0])
+    wb["BC Payment Status"].append(["1A850687", 1234.5678, 0])
 
 
 @pytest.mark.parametrize("header", [None, 0, 3])

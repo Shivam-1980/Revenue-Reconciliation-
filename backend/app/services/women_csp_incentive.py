@@ -7,6 +7,7 @@ Actual payout is sourced only from the explicit WOMEN CSP INCENTIVE row.
 """
 from __future__ import annotations
 import re
+from decimal import Decimal, ROUND_HALF_UP
 import pandas as pd
 
 RULE_NAME = "Transactions done at Women CSP outlets"
@@ -68,6 +69,12 @@ def _id(value):
     return re.sub(r"\.0$", "", _norm(value))
 
 
+def _expected_incentive(base):
+    """min(10% of base, cap) rounded half-up to paise using exact decimal arithmetic."""
+    amount = min(max(Decimal(str(round(float(base), 2))), Decimal("0")) * Decimal("0.10"), Decimal(str(MONTHLY_CAP)))
+    return float(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
 def reconcile_women_csp_incentive(roster: pd.DataFrame, bc: pd.DataFrame, period: str | None = None,
                                   id_aliases: dict[str, str] | None = None,
                                   expected_transactions: pd.DataFrame | None = None) -> dict:
@@ -102,8 +109,13 @@ def reconcile_women_csp_incentive(roster: pd.DataFrame, bc: pd.DataFrame, period
     b["csp_name_norm"] = b["csp_name"].map(_norm)
     aliases = {_norm(k): _id(v) for k, v in (id_aliases or {}).items()}
     if aliases:
-        mask = r["csp_id"].map(_norm).isin(aliases)
-        r.loc[mask, "csp_id"] = r.loc[mask, "csp_id"].map(lambda x: aliases.get(_norm(x), _id(x)))
+        for frame in (r, b):
+            mask = frame["csp_id"].map(_norm).isin(aliases)
+            frame.loc[mask, "csp_id"] = frame.loc[mask, "csp_id"].map(lambda x: aliases.get(_norm(x), _id(x)))
+    # Blank CSP IDs carry no identity: ignore them rather than creating a phantom '' CSP.
+    blank_bc_rows = int(b["csp_id"].eq("").sum())
+    b = b[b["csp_id"].ne("")].copy()
+    r = r[r["csp_id"].ne("")].copy()
     # Reject duplicate roster IDs rather than double-counting incentive caps.
     valid_ids = r["csp_id"].str.fullmatch(r"1A85\d{4}", na=False)
     unresolved_roster = r[~valid_ids].copy()
@@ -154,7 +166,7 @@ def reconcile_women_csp_incentive(roster: pd.DataFrame, bc: pd.DataFrame, period
         cid = rr["csp_id"]
         txn_count = int(rr["transaction_count"])
         base = round(float(base_by_id.get(cid, 0.0)), 2)
-        expected = round(min(max(base, 0.0) * RATE, MONTHLY_CAP) + 1e-9, 2) if (txn_count > 0 or base > 0) else 0.0
+        expected = _expected_incentive(base) if (txn_count > 0 or base > 0) else 0.0
         actual = round(float(actual_by_id.get(cid, 0.0)), 2)
         actual_rows = int(actual_rows_by_id.get(cid, 0))
         # Zero transaction count alone must not override a positive eligible
@@ -184,7 +196,7 @@ def reconcile_women_csp_incentive(roster: pd.DataFrame, bc: pd.DataFrame, period
     for cid in extra_ids:
         actual = round(float(actual_by_id.get(cid, 0.0)), 2)
         base = round(float(base_by_id.get(cid, 0.0)), 2)
-        expected = round(min(max(base, 0.0) * RATE, MONTHLY_CAP) + 1e-9, 2)
+        expected = _expected_incentive(base)
         rows.append({
             "csp_id": cid, "csp_name": bc_name_by_id.get(cid, ""),
             "category": "BANK PAID — MISSING FROM WOMEN CSP MASTER", "transaction_count": None,
@@ -204,7 +216,16 @@ def reconcile_women_csp_incentive(roster: pd.DataFrame, bc: pd.DataFrame, period
     extra_mask = out["category"].eq("BANK PAID — MISSING FROM WOMEN CSP MASTER")
     unpaid_mask = out["category"].eq("UNPAID ACTIVE WOMEN CSP")
     inactive_mask = out["category"].eq("INACTIVE ZERO-TRANSACTION CSP")
+    variance_mask = out["category"].eq("AMOUNT VARIANCE")
+    var_vals = pd.to_numeric(out.loc[variance_mask, "variance_actual_minus_expected"], errors="coerce").fillna(0)
     summary = {
+        "amount_variance_csp_count": int(variance_mask.sum()),
+        "amount_variance_overpaid_csp_count": int((var_vals > 0).sum()),
+        "amount_variance_underpaid_csp_count": int((var_vals < 0).sum()),
+        "amount_variance_overpaid_total": round(float(var_vals[var_vals > 0].sum()), 2),
+        "amount_variance_underpaid_total": round(float(var_vals[var_vals < 0].sum()), 2),
+        "amount_variance_net": round(float(var_vals.sum()), 2),
+        "blank_id_bank_rows_ignored": blank_bc_rows,
         "total_bank_paid": round(float(incentive_rows["actual_commission"].sum()), 2),
         "bank_paid_csp_count": int(incentive_rows["csp_id"].nunique()),
         "matched_in_master_actual": round(float(out.loc[matched_mask, "actual_incentive"].sum()), 2),

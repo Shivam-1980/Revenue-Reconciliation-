@@ -51,18 +51,40 @@ def _b64d(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
-def _password_hash(password: str, salt: Optional[bytes] = None) -> str:
+PBKDF2_ITERATIONS = 600_000        # OWASP guidance for PBKDF2-HMAC-SHA256
+LEGACY_PBKDF2_ITERATIONS = 310_000  # hashes without an iteration field ("pbkdf2_sha256$salt$digest") used this
+
+
+def _password_hash(password: str, salt: Optional[bytes] = None, iterations: Optional[int] = None) -> str:
+    """New format: pbkdf2_sha256$<iterations>$<salt>$<digest>."""
     salt = salt or secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 310_000)
-    return f"pbkdf2_sha256${_b64e(salt)}${_b64e(digest)}"
+    iterations = iterations or PBKDF2_ITERATIONS
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
+    return f"pbkdf2_sha256${iterations}${_b64e(salt)}${_b64e(digest)}"
+
+
+def _parse_hash(encoded: str):
+    parts = encoded.split("$")
+    if len(parts) == 3 and parts[0] == "pbkdf2_sha256":
+        return LEGACY_PBKDF2_ITERATIONS, parts[1], parts[2]
+    if len(parts) == 4 and parts[0] == "pbkdf2_sha256":
+        return int(parts[1]), parts[2], parts[3]
+    raise ValueError("unknown hash format")
 
 
 def _verify_password(password: str, encoded: str) -> bool:
     try:
-        algorithm, salt, expected = encoded.split("$", 2)
-        if algorithm != "pbkdf2_sha256": return False
-        actual = _password_hash(password, _b64d(salt)).split("$", 2)[2]
-        return hmac.compare_digest(actual, expected)
+        iterations, salt, expected = _parse_hash(encoded)
+        actual = _b64e(hashlib.pbkdf2_hmac("sha256", password.encode(), _b64d(salt), iterations))
+        return hmac.compare_digest(actual.encode(), expected.encode())
+    except Exception:
+        return False
+
+
+def needs_rehash(encoded: str) -> bool:
+    """True when a stored hash is valid but uses fewer iterations than today's setting (upgraded at the next login)."""
+    try:
+        return _parse_hash(encoded)[0] < PBKDF2_ITERATIONS
     except Exception:
         return False
 
@@ -187,6 +209,16 @@ class ApiKeyCreate(BaseModel):
 from app.auth_scopes import API_SCOPES, SCOPE_ALIASES  # noqa: E402  (scope vocabulary shared with the auth middleware)
 _ALLOWED_SCOPES = API_SCOPES | set(SCOPE_ALIASES)
 
+def _single_org_mode() -> bool:
+    import sys
+    main = sys.modules.get("app.main")
+    return bool(getattr(main, "SINGLE_ORG", os.getenv("EKO_SINGLE_ORG", "").strip().lower() in {"1", "true", "yes", "on"}))
+
+
+# An organisation administrator may mint keys up to their own power, never "*" (which acts as super_admin).
+_ORG_ADMIN_KEY_SCOPES = {"read", "write", "admin"}
+
+
 def require_roles(*roles):
     def dependency(request: Request):
         actor = current_user(request)
@@ -199,6 +231,8 @@ def require_roles(*roles):
 def create_organization(body: OrganizationCreate, actor=Depends(require_roles("super_admin"))):
     conn = _db()
     try:
+        if _single_org_mode() and conn.execute("SELECT 1 FROM organizations LIMIT 1").fetchone():
+            raise HTTPException(status_code=409, detail="This instance runs in single-organisation mode (EKO_SINGLE_ORG); a second organisation cannot be created. Use one stack per organisation.")
         now = int(time.time())
         try:
             conn.execute("INSERT INTO organizations(id,name,created_at,active) VALUES(?,?,?,1)", (body.id, body.name.strip(), now))
@@ -220,6 +254,8 @@ def create_user(body: UserCreate, actor=Depends(require_roles("super_admin", "or
         org = conn.execute("SELECT id FROM organizations WHERE id=? AND active=1", (org_id,)).fetchone()
         if not org:
             raise HTTPException(status_code=404, detail="Active organisation not found.")
+        if _single_org_mode() and conn.execute("SELECT 1 FROM users WHERE organization_id<>? LIMIT 1", (org_id,)).fetchone():
+            raise HTTPException(status_code=409, detail="This instance runs in single-organisation mode (EKO_SINGLE_ORG); users of a second organisation cannot be created.")
         user_id = secrets.token_hex(16)
         try:
             conn.execute("INSERT INTO users(id,email,password_hash,role,organization_id,active,created_at) VALUES(?,?,?,?,?,1,?)",
@@ -247,6 +283,32 @@ def list_users(request: Request, organization_id: Optional[str] = None):
     finally:
         conn.close()
 
+@router.post("/users/{user_id}/deactivate")
+def deactivate_user(user_id: str, actor=Depends(require_roles("super_admin", "org_admin"))):
+    """Switch an account off and end all of its sessions at once. An organisation administrator can only do this inside their own
+    organisation, never to a super administrator, and nobody can deactivate their own account."""
+    if user_id == actor.get("sub"):
+        raise HTTPException(status_code=400, detail="You cannot deactivate your own account.")
+    conn = _db()
+    try:
+        row = conn.execute("SELECT id,role,organization_id FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="User not found.")
+        if actor.get("role") != "super_admin" and (row["organization_id"] != actor.get("org") or row["role"] == "super_admin"):
+            raise HTTPException(status_code=403, detail="Organisation administrators can only manage users of their own organisation.")
+        conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
+        try:
+            conn.execute("UPDATE auth_sessions SET revoked=1 WHERE user_id=?", (user_id,))
+        except Exception:
+            conn.rollback()
+            conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
+        conn.commit()
+        record_audit(actor, "user.deactivated", {"user_id": user_id})
+        return {"id": user_id, "active": False, "sessions_revoked": True}
+    finally:
+        conn.close()
+
+
 @router.post("/api-keys", status_code=201)
 def create_api_key(body: ApiKeyCreate, actor=Depends(require_roles("super_admin", "org_admin"))):
     if actor.get("role") != "super_admin" and actor.get("org") != body.organization_id:
@@ -254,12 +316,17 @@ def create_api_key(body: ApiKeyCreate, actor=Depends(require_roles("super_admin"
     scopes = sorted(set(body.scopes))
     if not scopes or not set(scopes).issubset(_ALLOWED_SCOPES):
         raise HTTPException(status_code=422, detail={"allowed_scopes": sorted(_ALLOWED_SCOPES)})
+    resolved = {SCOPE_ALIASES.get(x, x) for x in scopes}
+    if actor.get("role") != "super_admin" and not resolved <= _ORG_ADMIN_KEY_SCOPES:
+        raise HTTPException(status_code=403, detail="Only a platform super administrator can create a full-access ('*') API key.")
     raw = "eko_" + secrets.token_urlsafe(32)
     key_id = secrets.token_hex(12)
     digest = hashlib.sha256(raw.encode()).hexdigest()
     conn = _db()
     try:
         conn.execute("CREATE TABLE IF NOT EXISTS api_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, organization_id TEXT NOT NULL, scopes_json TEXT NOT NULL, expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, FOREIGN KEY(organization_id) REFERENCES organizations(id))")
+        if not conn.execute("SELECT 1 FROM organizations WHERE id=? AND active=1", (body.organization_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Active organisation not found.")
         conn.execute("INSERT INTO api_keys(id,name,key_hash,organization_id,scopes_json,expires_at,created_at) VALUES(?,?,?,?,?,?,?)",
                      (key_id, body.name.strip(), digest, body.organization_id, json.dumps(scopes), int(time.time()) + body.expires_in_days*86400, int(time.time())))
         conn.commit()

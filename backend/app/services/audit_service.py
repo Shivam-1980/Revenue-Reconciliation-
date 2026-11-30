@@ -1,12 +1,49 @@
 from pathlib import Path
 from datetime import datetime, timezone
-import hashlib, json, uuid
+import hashlib, json, os, threading, time, uuid
 import pandas as pd
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 AUDIT_DIR = BASE_DIR / 'data' / 'audit'
 AUDIT_DIR.mkdir(parents=True, exist_ok=True)
 AUDIT_LOG = AUDIT_DIR / 'run_log.csv'
+
+
+_thread_lock = threading.Lock()
+
+
+class _AuditFileLock:
+    """Serialises appends to run_log.csv across threads and processes (exclusive create of a lock file)."""
+    def __init__(self, timeout=30.0):
+        self.path = AUDIT_LOG.with_name(AUDIT_LOG.name + '.lock'); self.timeout = timeout; self.fd = None
+
+    def __enter__(self):
+        _thread_lock.acquire()
+        try:
+            deadline = time.monotonic() + self.timeout
+            while True:
+                try:
+                    self.fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    return self
+                except FileExistsError:
+                    try:
+                        if time.time() - self.path.stat().st_mtime > 120:
+                            self.path.unlink(missing_ok=True); continue
+                    except OSError:
+                        pass
+                    if time.monotonic() > deadline:
+                        raise RuntimeError('The audit log is locked by another process.')
+                    time.sleep(0.05)
+        except BaseException:
+            _thread_lock.release(); raise
+
+    def __exit__(self, *exc):
+        try:
+            if self.fd is not None: os.close(self.fd)
+        finally:
+            try: self.path.unlink(missing_ok=True)
+            except OSError: pass
+            _thread_lock.release()
 
 
 def sha256_file(path: Path):
@@ -107,10 +144,13 @@ def create_run_record(tx_path, cm_path, rm_path, metadata, result, status='COMPL
         'bc_only_transaction_groups': bc_only_transaction_groups,
     }
     df = pd.DataFrame([record])
-    if AUDIT_LOG.exists():
-        old = pd.read_csv(AUDIT_LOG)
-        df = pd.concat([old, df], ignore_index=True)
-    df.to_csv(AUDIT_LOG, index=False)
+    with _AuditFileLock():
+        if AUDIT_LOG.exists():
+            old = pd.read_csv(AUDIT_LOG)
+            df = pd.concat([old, df], ignore_index=True)
+        tmp = AUDIT_LOG.with_name(AUDIT_LOG.name + '.' + uuid.uuid4().hex[:6] + '.tmp')
+        df.to_csv(tmp, index=False)
+        os.replace(tmp, AUDIT_LOG)
     return record
 
 

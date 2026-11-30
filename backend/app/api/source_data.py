@@ -1,5 +1,6 @@
 from pathlib import Path
 from typing import Optional
+import logging
 import math
 import pandas as pd
 from app.services import excel_io
@@ -7,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Query
 from app.services.upload_metadata import load_metadata
 
 router = APIRouter()
+log = logging.getLogger('eko.source_data')
 BASE_DIR = Path(__file__).resolve().parents[1]
 TX = BASE_DIR / 'data' / 'transactions'
 CM = BASE_DIR / 'data' / 'commissions'
@@ -36,6 +38,8 @@ def _safe(v):
             return _safe(v.item())
         except Exception:
             pass
+    if isinstance(v, float) and not math.isfinite(v):      # +-inf is not valid JSON (same rule as upload._json_safe)
+        return None
     return v
 
 def _header_token(value):
@@ -58,7 +62,8 @@ def _load(kind: str):
     if not path.exists():
         raise HTTPException(404, f'No uploaded {kind} source is available yet.')
     try:
-        df = pd.read_csv(path, low_memory=False)
+        # Text exactly as stored (no float round-trip, blanks stay blank, "NA"/"null" stay as written).
+        df = pd.read_csv(path, dtype=str, keep_default_na=False, low_memory=False)
         # Guard against an old cached/raw snapshot that accidentally retained the
         # Excel header as the first data row.  The source-data page must represent
         # data rows only; the header is metadata, never a transaction/commission row.
@@ -68,9 +73,11 @@ def _load(kind: str):
         # count.  The source file's parsed data is authoritative for this view.
         if len(df) > 0 and _looks_like_header_row(df.iloc[0].tolist(), list(df.columns)):
             df = df.iloc[1:].reset_index(drop=True)
+            df.attrs['row_offset'] = 1        # the dropped header-as-data line still occupies a line of the stored file
         return df
-    except Exception as e:
-        raise HTTPException(500, f'Unable to read stored {kind} source: {e}')
+    except Exception:
+        log.exception('Unable to read stored %s source', kind)
+        raise HTTPException(500, f'Unable to read stored {kind} source.')
 
 def _load_expected_rule_sheet(sheet_name: Optional[str] = None):
     if not EXPECTED_RULE.exists():
@@ -84,22 +91,21 @@ def _load_expected_rule_sheet(sheet_name: Optional[str] = None):
             component_col = 'Component / Particulars'
             if component_col in df.columns:
                 df = df[df[component_col].notna() & df[component_col].astype(str).str.strip().ne('')].copy()
-            df = df.reset_index(drop=True)
-            header_row = 3
+            header_row = 3          # original worksheet positions are kept in the index so row numbers stay true
         else:
             # Preserve the entire supporting matrix/audit sheet exactly as displayed,
             # including section titles and multi-table structure.
             raw = excel_io.read_excel(EXPECTED_RULE, sheet_name=chosen, header=None, engine='openpyxl')
             raw = raw.dropna(how='all').copy()
-            raw = raw.reset_index(drop=True)
             raw.columns = [f'Column {chr(65+i)}' if i < 26 else f'Column {i+1}' for i in range(len(raw.columns))]
             df = raw
             header_row = None
         return df, chosen, xl.sheet_names, header_row
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(500, f'Unable to read SBI Expected Commission Rule workbook: {e}')
+    except Exception:
+        log.exception('Unable to read SBI Expected Commission Rule workbook')
+        raise HTTPException(500, 'Unable to read SBI Expected Commission Rule workbook.')
 
 
 @router.get('/{kind}')
@@ -155,7 +161,7 @@ def source_data(
     page = view.iloc[offset:offset + limit]
     rows = []
     for idx, row in page.iterrows():
-        item = {'__row_number': int(idx) + 2}
+        item = {'__row_number': int(idx) + 2 + int(df.attrs.get('row_offset', 0))}
         for col, value in row.items():
             item[str(col)] = _safe(value)
         rows.append(item)

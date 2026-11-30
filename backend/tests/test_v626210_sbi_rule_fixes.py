@@ -148,7 +148,7 @@ def test_women_roster_before_bc_report_gives_a_clear_instruction(tmp_path, monke
     for name in ("WOMEN_COUNTS", "WOMEN_META", "CSP_IDENTITY", "CSP_IDENTITY_META"):
         monkeypatch.setattr(upload, name, tmp_path / (name.lower() + ".csv"))
     monkeypatch.setattr(upload, "CM", tmp_path / "no_bc")
-    csv = ("CSP ID,CSP Name,Total Transaction Count Aug 2026\nOTHER ISSUE,Sample Agent,573\n").encode()
+    csv = ("CSP ID,CSP Name,Total Transaction Count Aug 2026\nOTHER ISSUE,Khushbu Khushbu,573\n").encode()
     r = TestClient(app).post("/api/upload/women-csp-roster", files={"file": ("Women_CSP_Aug.csv", BytesIO(csv), "text/csv")})
     assert r.status_code == 400
     assert "No BC Commission Report is uploaded yet" in r.json()["detail"] and "upload this Women CSP roster again" in r.json()["detail"]

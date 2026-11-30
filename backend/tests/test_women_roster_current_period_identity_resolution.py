@@ -50,17 +50,17 @@ def test_women_roster_resolves_noncanonical_id_from_current_period_bc_crosswalk(
 
     bc_bytes = _xlsx({
         identity_sheet: pd.DataFrame({
-            'CSP_CODE': ['1A859006', '1A859006', '1A850111'],
-            'CSP_NAME': ['SAMPLE  AGENT', 'SAMPLE  AGENT', 'OTHER CSP'],
+            'CSP_CODE': ['1A850687', '1A850687', '1A850111'],
+            'CSP_NAME': ['KHUSHBU  KHUSHBU', 'KHUSHBU  KHUSHBU', 'OTHER CSP'],
             'POPULATION': ['RURAL', 'RURAL', 'URBAN'],
         }),
         'CSP Wise Transaction Type Wise': pd.DataFrame({
-            'CSP_CODE': ['1A859006'], 'TRANSACTION_TYPE': ['IMPS FUND TRANSFER'], 'COMMISSION': [12.5]
+            'CSP_CODE': ['1A850687'], 'TRANSACTION_TYPE': ['IMPS FUND TRANSFER'], 'COMMISSION': [12.5]
         }),
     })
     roster_bytes = _xlsx({
         'CSP Summary Aug': pd.DataFrame({
-            'CSP ID': ['OTHER ISSUE'], 'CSP Name': ['Sample Agent'],
+            'CSP ID': ['OTHER ISSUE'], 'CSP Name': ['Khushbu Khushbu'],
             'Total Transaction Count Aug\'26': [100], 'Terminal Status': ['Active'], 'Population': ['Rural']
         })
     })
@@ -79,7 +79,7 @@ def test_women_roster_resolves_noncanonical_id_from_current_period_bc_crosswalk(
     assert roster.status_code == 200, roster.text
     result = roster.json()['validation']
     assert result['valid'] is True
-    assert result['approved_alias_mappings'] == {'OTHER ISSUE | Sample Agent': '1A859006'}
+    assert result['approved_alias_mappings'] == {'OTHER ISSUE | Khushbu Khushbu': '1A850687'}
     assert result['alias_mapped_rows'] == 1
     saved = pd.read_csv(upload.WOMEN_COUNTS, dtype=str)
-    assert saved.loc[0, 'csp_id'] == '1A859006'
+    assert saved.loc[0, 'csp_id'] == '1A850687'

@@ -14,6 +14,32 @@ def actual_loan_product(value):
     }.get(text)
 
 
+_SANCTIONED_STATUSES = {
+    'SANCTIONED', 'SANCTION', 'LOAN SANCTIONED', 'SANCTION APPROVED', 'SANCTIONED AND DISBURSED',
+    'SANCTIONED DISBURSED', 'DISBURSED', 'LOAN DISBURSED', 'DISBURSEMENT DONE', 'DISBURSEMENT COMPLETED',
+    'POST SANCTIONED DOCUMENTATION', 'POST SANCTION DOCUMENTATION', 'POST SANCTIONED', 'POST SANCTION',
+    'SANCTIONED POST DOCUMENTATION', 'SANCTION LETTER ISSUED',
+}
+_NEGATION = re.compile(r'(?<![A-Z])(NOT|NO|NON|UN|REJECT\w*|PENDING|DECLIN\w*|CANCEL\w*|WITHDRAWN|LAPSED|FAILED)(?![A-Z])|(?:UN|NON)SANCTION')
+
+
+def is_sanctioned_status(value):
+    """True only for an explicit sanctioned/disbursed status (exact allow-list + negation guard).
+
+    'Not Sanctioned', 'Sanction Rejected', 'Sanction Pending', 'Unsanctioned' are NOT eligible.
+    """
+    if value is None or (not isinstance(value, str) and pd.isna(value)):
+        return False
+    text = re.sub(r'[^A-Z0-9]+', ' ', str(value).upper()).strip()
+    if not text or _NEGATION.search(text):
+        return False
+    return text in _SANCTIONED_STATUSES
+
+
+def sanctioned_status_mask(series):
+    return series.map(is_sanctioned_status).astype(bool)
+
+
 def infer_periods(value):
     text = str(value or '').upper()
     months = {
@@ -23,10 +49,14 @@ def infer_periods(value):
         'OCT': 10, 'OCTOBER': 10, 'NOV': 11, 'NOVEMBER': 11, 'DEC': 12, 'DECEMBER': 12,
     }
     found = set()
+    for m in re.finditer(r'(?<!\d)(20\d{2})-(0[1-9]|1[0-2])(?!\d)', text):
+        found.add(f'{int(m.group(1)):04d}-{int(m.group(2)):02d}')
+    for m in re.finditer(r'(?<!\d)(0[1-9]|[12]\d|3[01])[-/.](0[1-9]|1[0-2])[-/.](20\d{2})(?!\d)', text):
+        found.add(f'{int(m.group(3)):04d}-{int(m.group(2)):02d}')
     for name, month in months.items():
         for match in re.finditer(r'(?<![A-Z])' + name + r'(?![A-Z])', text):
             tail = text[match.end():match.end() + 10]
-            ym = re.search(r'[-_ /]*(20\d{2}|\d{2})(?!\d)', tail)
+            ym = re.match(r"[-_ /']*(20\d{2}|\d{2})(?!\d)", tail)
             if ym:
                 year = int(ym.group(1))
                 year = year + 2000 if year < 100 else year
@@ -54,8 +84,10 @@ def build_reconciliation(leads, commission, commission_meta=None):
     lead_df['loan_product'] = lead_df['loan_product'].where(lead_df['loan_product'].notna(), None)
     if 'loan_type_raw' not in lead_df:
         lead_df['loan_type_raw'] = lead_df['loan_product'].fillna('UNMAPPED').astype(str)
-    lead_df['eligible_sanctioned'] = lead_df['status'].astype(str).str.contains(r'sanction', case=False, na=False)
+    lead_df['eligible_sanctioned'] = sanctioned_status_mask(lead_df['status'])
     eligible_all = lead_df[lead_df['eligible_sanctioned']].copy()
+    # A lead counted twice in the upload must not inflate eligible counts/expected amounts.
+    eligible_all = eligible_all[eligible_all['lead_id'].isna() | ~eligible_all['lead_id'].duplicated(keep='first')].copy()
     eligible = eligible_all[eligible_all['loan_product'].notna()].copy()
     eligible_unmapped = eligible_all[eligible_all['loan_product'].isna()].copy()
 
@@ -167,7 +199,7 @@ def build_reconciliation(leads, commission, commission_meta=None):
         'sanction_limit_rows': int(sanction_limits.notna().sum()),
         'base_calculated_rows': int(expected_values.notna().sum()),
         'unresolved_sanction_limit_rows': int(sanction_limits.isna().sum()),
-        'sanction_evidence_missing_rows': int((~lead_df['status'].astype(str).str.contains(r'sanction', case=False, na=False)).sum()),
+        'sanction_evidence_missing_rows': int((~sanctioned_status_mask(lead_df['status'])).sum()),
         'unmapped_product_rows': int(lead_df['loan_product'].isna().sum()),
         'unmapped_eligible_control_groups': int(eligible_unmapped.groupby(['csp_id', 'loan_type_raw'], dropna=False).ngroups) if not eligible_unmapped.empty else 0,
         'expected_base_commission_total': round(float(expected_values.sum()), 2) if expected_values.notna().any() else None,

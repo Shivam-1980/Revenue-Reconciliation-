@@ -130,6 +130,17 @@ def _single_calendar_month_from_transactions(transactions):
     months = _transaction_months_from_transactions(transactions)
     return months[0] if len(months) == 1 else None
 
+def _geo_population(value):
+    """Single ordered geography normaliser: SEMI-URBAN -> RURAL, METRO / URBAN/METRO -> URBAN.
+
+    'URBAN/METRO' and 'SEMI-URBAN' are resolved before the bare METRO rule so that
+    METRO->URBAN can never turn 'URBAN/METRO' into 'URBAN/URBAN'.
+    """
+    n=norm(value)
+    for old,new in (('URBAN/METRO','URBAN'),('SEMI-URBAN','RURAL'),('SEMI URBAN','RURAL'),('METRO','URBAN')):
+        n=n.replace(old,new)
+    return n
+
 def _period_month(period_value):
     """Normalize a supplemental period label/date to YYYY-MM."""
     if period_value is None:
@@ -142,7 +153,9 @@ def _period_month(period_value):
 @lru_cache(maxsize=4096)
 def _period_month_of_text(raw):
     """The same label is parsed thousands of times per run: parse each distinct text once."""
-    parsed=pd.to_datetime(raw,errors="coerce",dayfirst=False)
+    # dd-mm-yyyy / dd/mm/yyyy labels are day-first; ISO and month-name labels are unaffected.
+    dayfirst=bool(re.match(r"^\d{1,2}[-/.]\d{1,2}[-/.]\d{4}",raw))
+    parsed=pd.to_datetime(raw,errors="coerce",dayfirst=dayfirst)
     if pd.notna(parsed):
         return parsed.strftime("%Y-%m")
     # Handles labels such as 'AUGUST 2026', 'Sep-2026', etc.
@@ -658,7 +671,7 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
         cm_geo=commission.copy()
         if 'channel' in cm_geo.columns:
             cm_geo['csp_id']=map_unique(cm_geo['csp_id'], norm)
-            cm_geo['channel']=cm_geo['channel'].map(lambda x: norm(x).replace('SEMI-URBAN','RURAL').replace('SEMI URBAN','RURAL').replace('METRO','URBAN').replace('URBAN/METRO','URBAN'))
+            cm_geo['channel']=cm_geo['channel'].map(_geo_population)
             geo_lookup={}
             for _csp,_g in cm_geo.groupby('csp_id'):
                 _vals=set(_g['channel'].dropna().tolist())-{''}
@@ -666,7 +679,7 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
             pb_rows['population']=pb_rows['csp_id'].map(lambda x: geo_lookup.get(norm(x),''))
         else:
             pb_rows['population']=''
-        pb_rows['population']=pb_rows['population'].map(lambda x: norm(x).replace('SEMI-URBAN','RURAL').replace('SEMI URBAN','RURAL').replace('METRO','URBAN').replace('URBAN/METRO','URBAN'))
+        pb_rows['population']=pb_rows['population'].map(_geo_population)
         pb_rule_rows = pd.DataFrame()
         if rate_rules is not None and not rate_rules.empty:
             pb_rule_rows=rate_rules[map_unique(rate_rules['transaction_type'], norm).eq('PASSBOOK PRINTING')].copy()
@@ -722,7 +735,9 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
         # Collapse the period-level calculation to one CSP row only after each period's
         # applicable approved rate has been applied. Otherwise joining one BC monthly
         # total to several period rows would duplicate actual commission and counts.
-        if 'period' in pb_rows.columns and pb_rows['period'].map(_period_month).nunique() > 1:
+        _pb_multi_period = 'period' in pb_rows.columns and pb_rows['period'].map(_period_month).nunique() > 1
+        # Several rows for one CSP in a single period would also duplicate the joined BC actuals.
+        if _pb_multi_period or pb_rows['csp_id'].duplicated().any():
             def _one_area(values):
                 vals = {norm(v) for v in values if norm(v)}
                 return next(iter(vals)) if len(vals) == 1 else ('CONFLICT' if vals else '')
@@ -736,6 +751,15 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
                 successful_transactions=('successful_transactions', 'sum'),
                 source_rate_mismatch=('source_rate_mismatch', 'max'),
                 period=('period', lambda x: ','.join(sorted({_period_month(v) for v in x if _period_month(v)})))
+            ) if 'period' in pb_rows.columns else pb_rows.groupby('csp_id', as_index=False, dropna=False).agg(
+                transaction_type=('transaction_type', 'first'),
+                join_type=('join_type', 'first'), bc_join_type=('bc_join_type', 'first'),
+                count=('count', 'sum'), population=('population', _one_area),
+                rate=('rate', 'first'), master_rate=('master_rate', 'first'),
+                commission_rule_id=('commission_rule_id', 'first'), rate_source=('rate_source', 'first'),
+                expected_commission=('expected_commission', lambda x: pd.to_numeric(x, errors='coerce').sum(min_count=1)),
+                successful_transactions=('successful_transactions', 'sum'),
+                source_rate_mismatch=('source_rate_mismatch', 'max'),
             )
 
         # IMPORTANT CONTROL: actual Passbook population and paid commission come from
@@ -790,7 +814,7 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
         pb_rows['expected_transaction_rows']=pb_rows['expected_commission'].notna().astype(int)*pb_rows['successful_transactions']
         pb_rows['is_supplemental']=True
         pb_rows['passbook_cap_status']='NOT_VERIFIABLE_ACCOUNT_LEVEL_SOURCE'
-        pb_add=pb_rows.drop(columns=['count','population','rate','period'])
+        pb_add=pb_rows.drop(columns=['count','population','rate','period'],errors='ignore')
         if 'passbook_cap_status' not in txg.columns:
             txg['passbook_cap_status']=pd.NA
         if 'passbook_count_difference' not in txg.columns:
@@ -834,7 +858,9 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
     cm['measurement_type']=cm['transaction_type'].map({t:classify_bc_measurement_type(t) for t in bc_types})
     # Keep every valid BC commission category. Unrecognized categories become
     # explicit BC-only activity instead of being silently discarded.
-    cm=cm[cm['csp_id'].ne('') & cm['transaction_type'].ne('') & cm['actual_commission'].notna()].copy()
+    _bc_keep=cm['csp_id'].ne('') & cm['transaction_type'].ne('') & cm['actual_commission'].notna()
+    _bc_rows_dropped=int((~_bc_keep).sum())
+    cm=cm[_bc_keep].copy()
     cmg=_group_aggregate(cm,['csp_id','bc_join_type'],[
         ('actual_commission','actual_commission','sum'),
         ('commission_report_rows','actual_commission','size'),
@@ -842,7 +868,18 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
         ('measurement_type','measurement_type','first'),
     ])
 
-    r=txg.merge(cmg,left_on=['csp_id','bc_join_type'],right_on=['csp_id','bc_join_type'],how='outer',indicator=True,suffixes=('','_bc'))
+    # Several source labels can resolve to one (csp_id, bc_join_type). Attach the BC actual
+    # to only the first such row so the same payout is never counted once per label.
+    _txg_key=['csp_id','bc_join_type']
+    _dup_txg_keys=int(txg.duplicated(_txg_key).sum()) if len(txg) else 0
+    if _dup_txg_keys:
+        txg=txg.copy(); cmg=cmg.copy()
+        txg['_bc_slot']=txg.groupby(_txg_key,dropna=False).cumcount()
+        cmg['_bc_slot']=0
+        r=txg.merge(cmg,on=_txg_key+['_bc_slot'],how='outer',indicator=True,suffixes=('','_bc')).drop(columns=['_bc_slot'])
+        txg=txg.drop(columns=['_bc_slot'])
+    else:
+        r=txg.merge(cmg,left_on=['csp_id','bc_join_type'],right_on=['csp_id','bc_join_type'],how='outer',indicator=True,suffixes=('','_bc'))
     r['successful_transactions']=r['successful_transactions'].fillna(0).astype(int)
     r['transaction_amount']=pd.to_numeric(r['transaction_amount'],errors='coerce').fillna(0)
     r['expected_commission']=pd.to_numeric(r['expected_commission'],errors='coerce')
@@ -901,7 +938,6 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
     r.loc[comparable,'actual_comparable_commission']=r.loc[comparable,'actual_commission']
     r['financial_gap']=pd.NA
     r.loc[comparable,'financial_gap']=r.loc[comparable,'expected_commission']-r.loc[comparable,'actual_comparable_commission']
-    r.loc[r['rate_rule_pending'].fillna(0).gt(0) & r['expected_commission'].notna(),'financial_gap_status']='Provisional - Mapping Pending'
     # Provisional transaction-financial comparison: when a deterministic expected
     # amount exists and the BC group has actual commission, compare those two
     # populations even if the SBI master marks the product mapping as
@@ -1040,13 +1076,24 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
                 r=pd.concat([r,unm],ignore_index=True)
         else:
             r=unm.copy()
+    # Surface BC rows that were unusable (blank CSP/type or unparseable commission) instead of dropping them silently.
+    r.attrs['bc_rows_dropped_unparseable']=_bc_rows_dropped
     return r
 
 def aggregate_by_csp(r):
     x=r[r.successful_transactions>0].copy()
+    # CM058 supplemental rows are a COPY of AEPS cash-withdrawal transactions that are
+    # already present on their own transaction rows: keep their incentive money but never
+    # add their transaction count / amount a second time.
+    _is_copy=pd.Series(False,index=x.index)
+    if 'is_supplemental' in x.columns and 'join_type' in x.columns:
+        _is_copy=(x['is_supplemental'].astype('boolean').fillna(False).astype(bool)
+                  & x['join_type'].map(norm).eq('ADDITIONAL INCENTIVE ON AEPS CASH TRANSACTIONS'))
+    x['_txn_count']=x['successful_transactions'].where(~_is_copy,0)
+    x['_txn_amount']=pd.to_numeric(x['transaction_amount'],errors='coerce').where(~_is_copy,0)
     return x.groupby('csp_id',dropna=False).agg(
-        successful_transactions=('successful_transactions','sum'),
-        transaction_amount=('transaction_amount','sum'),
+        successful_transactions=('_txn_count','sum'),
+        transaction_amount=('_txn_amount','sum'),
         expected_commission=('expected_commission',lambda x: x.sum(min_count=1)),
         verified_expected_commission=('verified_expected_commission',lambda x: x.sum(min_count=1)),
         actual_commission=('actual_comparable_commission',lambda x: pd.to_numeric(x,errors='coerce').sum(min_count=1)),
@@ -1057,6 +1104,16 @@ def aggregate_by_csp(r):
         count_variance=('count_variance',lambda x: pd.to_numeric(x,errors='coerce').sum(min_count=1)),
         exception_groups=('exception_flag','sum')
     ).reset_index()
+
+def _reverse_type_mapping():
+    """Reverse of TYPE_MAPPING that prefers the canonical key when several labels share a value
+    (e.g. STDR OPEN -> 'STDR OPEN', not 'FIXED DEPOSIT OPEN')."""
+    rev={}
+    for k,v in TYPE_MAPPING.items():
+        # last label wins (previous behaviour) unless the canonical key is already chosen
+        if k==v or rev.get(v)!=v:
+            rev[v]=k
+    return rev
 
 def _bc_to_success_display_type(bc_type, social_security_active=False):
     """Map a BC-report commercial type back to the Success-file display type.
@@ -1078,8 +1135,7 @@ def _bc_to_success_display_type(bc_type, social_security_active=False):
         return t
     if t in set(ACCOUNT_OPEN_TYPES.values()):
         return "INITIAL DEPOSIT"
-    reverse={v:k for k,v in TYPE_MAPPING.items()}
-    return reverse.get(t)
+    return _reverse_type_mapping().get(t)
 
 
 def aggregate_by_transaction_type(r):
@@ -1099,7 +1155,11 @@ def aggregate_by_transaction_type(r):
     # The canonical display type is the Success-file type. For BC-only rows the
     # original Success type is absent, so use the deterministic reverse bridge.
     x['display_transaction_type']=map_unique(x['transaction_type'], norm)
-    social_security_active = bool(x.get('is_supplemental', pd.Series(False, index=x.index, dtype=bool)).astype('boolean').fillna(False).any())
+    # Only PMJJBY/PMSBY supplemental rows activate the social-security bridge; CM058 or
+    # passbook supplemental rows must not.
+    _supp = x.get('is_supplemental', pd.Series(False, index=x.index, dtype=bool)).astype('boolean').fillna(False).astype(bool)
+    _ss_types = x['join_type'].map(norm).isin(['PMJJBY','PMSBY']) if 'join_type' in x.columns else pd.Series(False, index=x.index)
+    social_security_active = bool((_supp & _ss_types).any())
     right=x['display_transaction_type'].eq('') | x['display_transaction_type'].isna()
     x.loc[right,'display_transaction_type']=x.loc[right,'join_type'].map(lambda v: _bc_to_success_display_type(v, social_security_active))
 
@@ -1514,9 +1574,9 @@ def build_condition_audit(transactions, rate_rules, commission=None):
                 if pd.notna(rr.get('max_amount')):
                     m &= sub['amount'].notna() & (sub['amount'] < rr['max_amount'] if bool(rr.get('max_exclusive',False)) else sub['amount'] <= rr['max_amount'])
                 if pd.notna(rr.get('effective_from')):
-                    m &= sub['transaction_date'].notna() & (sub['transaction_date'] >= rr['effective_from'])
+                    m &= sub['transaction_date'].notna() & (pd.to_datetime(sub['transaction_date'],errors='coerce').dt.normalize() >= pd.Timestamp(rr['effective_from']).normalize())
                 if pd.notna(rr.get('effective_to')):
-                    m &= sub['transaction_date'].notna() & (sub['transaction_date'] <= rr['effective_to'])
+                    m &= sub['transaction_date'].notna() & (pd.to_datetime(sub['transaction_date'],errors='coerce').dt.normalize() <= pd.Timestamp(rr['effective_to']).normalize())
                 in_any |= m
             fail_idx=in_any.index[~in_any]
             if len(fail_idx):

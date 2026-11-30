@@ -4,6 +4,7 @@ import pandas as pd
 from app.services import excel_io
 from openpyxl import load_workbook
 import re, zipfile, xml.etree.ElementTree as ET
+from app import xlsx_scan
 
 TRANSACTION_HINTS={"reference_number","type_of_transaction","amount","status"}
 COMMISSION_HINTS={"csp_code","transaction_type","commission"}
@@ -80,6 +81,8 @@ def _col_index(ref):
     for ch in ref:
         if ch.isalpha(): n=n*26+(ord(ch.upper())-64)
         else: break
+    if n-1>xlsx_scan.MAX_COLUMN_INDEX:
+        raise xlsx_scan.XlsxRejected(f"The worksheet has a cell in column {ref!r}, beyond Excel's last column (XFD); the file was rejected.")
     return n-1
 
 def _xlsx_metadata(z):
@@ -187,6 +190,7 @@ def _parse_sheet_xml_et(z,path,shared,max_rows=None):
 
 def _fast_xlsx_read(content,kind,sheet_name=None):
     with zipfile.ZipFile(BytesIO(content)) as z:
+        xlsx_scan.check_zip_safety(z)
         sheet_meta=_xlsx_metadata(z); sheets=[x[0] for x in sheet_meta]
         try: shared=_shared_strings_fast(z)
         except (_FastParseUnsupported, UnicodeDecodeError): shared=_shared_strings(z)
@@ -246,29 +250,39 @@ def _fast_xlsx_read(content,kind,sheet_name=None):
 def read_uploaded_file(filename,content,sheet_name=None,kind=None):
     name=filename.lower()
     if name.endswith('.csv'):
+        # Not read with dtype=str: that would change the stored text of existing uploads (left unchanged on purpose).
         try: df=pd.read_csv(BytesIO(content),encoding='utf-8-sig',low_memory=False)
         except UnicodeDecodeError: df=pd.read_csv(BytesIO(content),encoding='latin-1',low_memory=False)
         return df,None,[],None
     if not name.endswith('.xlsx'): raise ValueError('Unsupported file type. Upload only CSV or XLSX.')
+    xlsx_scan.check_xlsx_bytes(content)
     # Fast XML reader is preferred for large XLSX uploads; it avoids openpyxl's
     # expensive workbook object construction. Fall back to openpyxl for unusual files.
     try: return _fast_xlsx_read(content,kind,sheet_name)
+    except xlsx_scan.XlsxRejected: raise
     except Exception:
-        wb=load_workbook(BytesIO(content),read_only=True,data_only=True); sheets=wb.sheetnames
-        hints=TRANSACTION_HINTS if kind=='transactions' else (COMMISSION_HINTS if kind=='commission' else RATE_MASTER_HINTS)
-        if sheet_name:
-            if sheet_name not in sheets: wb.close(); raise ValueError(f"Sheet '{sheet_name}' not found. Available sheets: {', '.join(sheets)}")
-            chosen=sheet_name; score,row=_header_from_openpyxl(wb[chosen],hints)
-        else: chosen,score,row=_choose_sheet(wb,sheets,hints,kind)
-        if score<2: wb.close(); raise ValueError(f"Could not detect the source-data header in worksheet '{chosen}'.")
-        df=excel_io.read_excel(content,sheet_name=chosen,header=row,engine='openpyxl'); wb.close(); return df,chosen,sheets,row
+        wb=load_workbook(BytesIO(content),read_only=True,data_only=True)
+        try:
+            sheets=wb.sheetnames
+            hints=TRANSACTION_HINTS if kind=='transactions' else (COMMISSION_HINTS if kind=='commission' else RATE_MASTER_HINTS)
+            if sheet_name:
+                if sheet_name not in sheets: raise ValueError(f"Sheet '{sheet_name}' not found. Available sheets: {', '.join(sheets)}")
+                chosen=sheet_name; score,row=_header_from_openpyxl(wb[chosen],hints)
+            else: chosen,score,row=_choose_sheet(wb,sheets,hints,kind)
+            if score<2: raise ValueError(f"Could not detect the source-data header in worksheet '{chosen}'.")
+        finally:
+            wb.close()
+        df=excel_io.read_excel(content,sheet_name=chosen,header=row,engine='openpyxl'); return df,chosen,sheets,row
 
 def get_excel_sheet_names(filename,content):
     if not filename.lower().endswith('.xlsx'): return []
+    xlsx_scan.check_xlsx_bytes(content)
     try:
         with zipfile.ZipFile(BytesIO(content)) as z: return [x[0] for x in _xlsx_metadata(z)]
     except Exception:
-        wb=load_workbook(BytesIO(content),read_only=True,data_only=True); sheets=wb.sheetnames; wb.close(); return sheets
+        wb=load_workbook(BytesIO(content),read_only=True,data_only=True)
+        try: return list(wb.sheetnames)
+        finally: wb.close()
 
 def preview_dataframe(df,limit=10):
     x=df.head(limit).where(pd.notnull(df.head(limit)),None); return x.to_dict(orient='records')

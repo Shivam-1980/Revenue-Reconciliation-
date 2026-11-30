@@ -2,22 +2,29 @@ from pathlib import Path
 from typing import Optional
 import hashlib
 import json
+import logging
+import os
 import re
 import calendar
+import threading
+from datetime import datetime, timezone
 from io import BytesIO
 import pandas as pd
 from app.services import excel_io
 from fastapi import APIRouter,UploadFile,File,Form,HTTPException
+from starlette.concurrency import run_in_threadpool
+from app import xlsx_scan
 from app.services.file_processor import read_uploaded_file,normalize_columns,clean_string_columns,preview_dataframe
 from app.services.validator import validate_transaction_data,validate_commission_data
 from app.services.rate_master import validate_rate_master, build_rate_master_from_workbook
 from app.services.number_parser import parse_date_series
-from app.services.upload_metadata import save_source,load_metadata,prepare_source_upload,period_from_series,clear_source,record_upload_failure,clear_upload_failure
+from app.services.upload_metadata import set_metadata_key,save_source,load_metadata,prepare_source_upload,period_from_series,clear_source,record_upload_failure,clear_upload_failure
 from app.services.processing_snapshot import build_snapshot,save_snapshot
 from app.services.reconciliation_cache import clear_cache
 from app.services.rural_commission import parse_rural_csp_workbook, parse_rural_csp_csv, save_rural_master, RURAL_MASTER_PATH
 
 from app.services.result_memo import memo_on_files
+log=logging.getLogger('eko.upload')
 router=APIRouter(); BASE_DIR=Path(__file__).resolve().parents[1]
 TX=BASE_DIR/'data'/'transactions'; CM=BASE_DIR/'data'/'commissions'; RM=BASE_DIR/'data'/'rate_master'; GEO=BASE_DIR/'data'/'csp_geography'
 RURAL=BASE_DIR/'data'/'rural_csp'
@@ -89,6 +96,54 @@ def _json_safe(value):
 def _response(payload):
     return _json_safe(payload)
 
+
+_UPLOAD_LOCK=threading.RLock()     # the heavy upload bodies run in a worker thread; one at a time, as when they blocked the event loop
+_PATHISH=re.compile(r'[A-Za-z]:\\|/(?:home|usr|var|tmp|app|opt|Users)/|Traceback|File "')
+
+def _locked(fn,*args):
+    with _UPLOAD_LOCK:
+        return fn(*args)
+
+def _user_message(e, fallback='The file could not be processed. See the server log for details.'):
+    """Text safe to return to the client: only our own short ValueError messages (e.g. 'Sheet X not found') pass,
+    anything else (library/internal errors, paths) is logged by the caller and replaced by a generic sentence."""
+    import zipfile
+    if isinstance(e,zipfile.BadZipFile): return 'The file is not a valid XLSX workbook.'
+    msg=str(e or '')
+    if isinstance(e,ValueError) and msg and len(msg)<=400 and not _PATHISH.search(msg):
+        return msg
+    return fallback
+
+def _atomic_csv(df, path):
+    """Write the CSV next to its target and os.replace it in: a crash never leaves a half-written latest_*.csv."""
+    path=Path(path); tmp=path.with_name(f'{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+    try:
+        df.to_csv(tmp,index=False)
+        os.replace(tmp,path)
+    finally:
+        try: tmp.unlink()
+        except FileNotFoundError: pass
+        except OSError: pass
+
+def _frame_from_grid(grid, hdr):
+    """The frame ``read_excel(header=hdr)`` would build, taken from a sheet read ONCE with header=None."""
+    if hdr>=len(grid): raise ValueError('header row is beyond the end of the sheet')
+    row=grid.iloc[hdr].tolist(); body=grid.iloc[hdr:]
+    width=0
+    for j in range(grid.shape[1]):
+        if body.iloc[:,j].notna().any(): width=j+1
+    names=[]; used={}
+    for j in range(width):
+        v=row[j]
+        name=f'Unnamed: {j}' if (v is None or (not isinstance(v,str) and pd.isna(v))) else v
+        if name in used:
+            used[name]+=1; name=f'{name}.{used[name]}'
+        else: used[name]=0
+        names.append(name)
+    data=grid.iloc[hdr+1:,:width].reset_index(drop=True)
+    data.columns=names
+    return data.infer_objects()
+
 def _strip_accidental_header_row(df):
     """Return source data without a duplicated header-as-data row.
 
@@ -123,10 +178,23 @@ def _refresh_processing_snapshot():
 
 async def _read(file,sheet_name,kind):
     if not file.filename.lower().endswith(('.csv','.xlsx')): raise HTTPException(400,'Only CSV and XLSX files are supported.')
-    content=await file.read()
+    # Enforce the size limit while reading (1 MB chunks) instead of after the whole body is in memory.
+    chunks=[]; size=0
+    while True:
+        chunk=await file.read(1024*1024)
+        if not chunk: break
+        size+=len(chunk)
+        if size>MAX: raise HTTPException(413,'File is larger than the 100 MB upload limit.')
+        chunks.append(chunk)
+    content=b''.join(chunks)
     if not content: raise HTTPException(400,'The uploaded file is empty.')
-    if len(content)>MAX: raise HTTPException(413,'File is larger than the 100 MB upload limit.')
-    sha=hashlib.sha256(content).hexdigest()
+    is_xlsx=file.filename.lower().endswith('.xlsx')
+    def _prepare():
+        if is_xlsx:
+            try: xlsx_scan.check_xlsx_bytes(content)       # zip-bomb guard before any reader opens the workbook
+            except xlsx_scan.XlsxRejected as exc: raise HTTPException(400,str(exc))
+        return hashlib.sha256(content).hexdigest()
+    sha=await run_in_threadpool(_prepare)
     return content,sha
 
 def _cached_response(kind, filename, sha):
@@ -238,50 +306,60 @@ def _bc_workbook_source_controls(content, selected_df):
         controls['control_notes'].append(f'Workbook internal controls could not be calculated: {exc}')
     return controls
 
+def _transactions_process(filename,content,sha,sheet_name):
+    # An identical byte-for-byte upload is immutable. Reuse its validated
+    # normalized source and processing snapshot instead of reparsing 300k+
+    # rows. A parser-version check invalidates the cache automatically after
+    # a future validation/parser change.
+    cached=_cached_response('transactions',filename,sha)
+    if cached:
+        validation=cached.get('validation') or {}
+        if validation.get('parser_version')==TRANSACTION_PARSER_VERSION:
+            clear_upload_failure('transactions')
+            return _response(cached)
+    (df,chosen,sheets,header)=read_uploaded_file(filename,content,sheet_name,'transactions')
+    raw_display_df = _strip_accidental_header_row(df.copy())
+    df=normalize_columns(df)
+    std,v=validate_transaction_data(df); v=_validation_with_columns(v,std)
+    v['parser_version']=TRANSACTION_PARSER_VERSION
+    if not v.get('valid'):
+        record_upload_failure('transactions', filename, 'Transaction upload did not pass validation: ' + ' | '.join(map(str, v.get('errors') or v.get('missing_columns') or ['source validation failed'])))
+    if v['valid']:
+        # Keep the uploaded Rural CSP master on disk when transaction data is
+        # replaced. The Rural endpoint validates its period against the active
+        # transaction month and returns PERIOD_MISMATCH when stale; deleting the
+        # source here made upload order fragile and caused valid rural uploads to
+        # disappear when the transaction file was uploaded afterwards.
+        prepare_source_upload('transactions',sha)
+        _atomic_csv(std, TX/'latest_transactions.csv')
+        _atomic_csv(raw_display_df, TX/'latest_transactions_raw.csv')
+        period_start,period_end=period_from_series(std['transaction_date']) if 'transaction_date' in std.columns else (None,None)
+        extra={'validation':v,'raw_rows':int(df.attrs.get('source_physical_rows_after_header',len(df))),'source_data_rows':int(len(raw_display_df)),'blank_rows_after_header':int(df.attrs.get('blank_rows_after_header',0)),'stored_rows':len(std),'columns_stored':len(std.columns)}
+        save_source('transactions',filename,chosen,len(std),period_start,period_end,extra=extra,sha256=sha)
+        clear_cache()          # only after every write above succeeded
+        # Build once while the uploaded DataFrame is already in memory. The Processing page then reads this tiny snapshot.
+        # The snapshot is a UI optimisation: if it fails the upload itself is still saved and reported as saved.
+        try:
+            save_snapshot(build_snapshot(std, load_metadata().get('transactions')))
+        except Exception:
+            log.exception('Processing snapshot could not be built after the transaction upload')
+    v['selected_sheet']=chosen; v['header_row_zero_based']=header
+    return _response({'file_type':'transactions','filename':filename,'sheet_name':chosen,'available_sheets':sheets,'saved':v['valid'],'validation':v,'columns':list(std.columns),'preview':preview_dataframe(std)})
+
 @router.post('/transactions')
 async def transactions(file:UploadFile=File(...),sheet_name:Optional[str]=Form(None)):
     try:
         content,sha=await _read(file,sheet_name,'transactions')
-        # An identical byte-for-byte upload is immutable. Reuse its validated
-        # normalized source and processing snapshot instead of reparsing 300k+
-        # rows. A parser-version check invalidates the cache automatically after
-        # a future validation/parser change.
-        cached=_cached_response('transactions',file.filename,sha)
-        if cached:
-            validation=cached.get('validation') or {}
-            if validation.get('parser_version')==TRANSACTION_PARSER_VERSION:
-                clear_upload_failure('transactions')
-                return _response(cached)
-        (df,chosen,sheets,header)=read_uploaded_file(file.filename,content,sheet_name,'transactions')
-        raw_display_df = _strip_accidental_header_row(df.copy())
-        df=normalize_columns(df)
-        std,v=validate_transaction_data(df); v=_validation_with_columns(v,std)
-        v['parser_version']=TRANSACTION_PARSER_VERSION
-        if not v.get('valid'):
-            record_upload_failure('transactions', file.filename, 'Transaction upload did not pass validation: ' + ' | '.join(map(str, v.get('errors') or v.get('missing_columns') or ['source validation failed'])))
-        if v['valid']:
-            # Keep the uploaded Rural CSP master on disk when transaction data is
-            # replaced. The Rural endpoint validates its period against the active
-            # transaction month and returns PERIOD_MISMATCH when stale; deleting the
-            # source here made upload order fragile and caused valid rural uploads to
-            # disappear when the transaction file was uploaded afterwards.
-            prepare_source_upload('transactions',sha)
-            clear_cache()
-            std.to_csv(TX/'latest_transactions.csv',index=False)
-            raw_display_df.to_csv(TX/'latest_transactions_raw.csv',index=False)
-            period_start,period_end=period_from_series(std['transaction_date']) if 'transaction_date' in std.columns else (None,None)
-            extra={'validation':v,'raw_rows':int(df.attrs.get('source_physical_rows_after_header',len(df))),'source_data_rows':int(len(raw_display_df)),'blank_rows_after_header':int(df.attrs.get('blank_rows_after_header',0)),'stored_rows':len(std),'columns_stored':len(std.columns)}
-            save_source('transactions',file.filename,chosen,len(std),period_start,period_end,extra=extra,sha256=sha)
-            # Build once while the uploaded DataFrame is already in memory. The Processing page then reads this tiny snapshot.
-            save_snapshot(build_snapshot(std, load_metadata().get('transactions')))
-        v['selected_sheet']=chosen; v['header_row_zero_based']=header
-        return _response({'file_type':'transactions','filename':file.filename,'sheet_name':chosen,'available_sheets':sheets,'saved':v['valid'],'validation':v,'columns':list(std.columns),'preview':preview_dataframe(std)})
+        # Parsing/validating 300k+ rows is CPU work: run it in a worker thread so other requests keep being served.
+        return await run_in_threadpool(_locked,_transactions_process,file.filename,content,sha,sheet_name)
     except HTTPException as exc:
         record_upload_failure('transactions', getattr(file, 'filename', ''), str(exc.detail))
         raise
     except Exception as e:
-        record_upload_failure('transactions', getattr(file, 'filename', ''), str(e))
-        raise HTTPException(400,str(e))
+        log.exception('Transaction upload failed')
+        msg=_user_message(e)
+        record_upload_failure('transactions', getattr(file, 'filename', ''), msg)
+        raise HTTPException(400,msg)
 
 def _commission_source_period_bounds(series, granularity=None):
     """Return source period bounds without treating a month label as a single day.
@@ -304,223 +382,228 @@ def _commission_source_period_bounds(series, granularity=None):
     return parsed.min().date().isoformat(), parsed.max().date().isoformat()
 
 
-@router.post('/commission')
-async def commission(file:UploadFile=File(...),sheet_name:Optional[str]=Form(None)):
-    try:
-        content,sha=await _read(file,sheet_name,'commission')
-        # Source-data accuracy takes precedence over upload caching. Always re-parse
-        # commission uploads so the row-level source snapshot is rebuilt from the
-        # current workbook/CSV rather than an older cached snapshot.
-        (df,chosen,sheets,header)=read_uploaded_file(file.filename,content,sheet_name,'commission')
-        raw_display_df = _strip_accidental_header_row(df.copy())
-        df=normalize_columns(df)
-        # SBI's CSP-wise commission sheet does not carry Rural/Urban. The same
-        # workbook's Payment Status sheet does. Preserve that approved CSP-level
-        # population on the normalized commission source so slab rules can select
-        # the correct geography without guessing.
-        derived_geo = None
-        identity_crosswalk = None
-        if file.filename.lower().endswith('.xlsx'):
-            try:
-                from io import BytesIO
-                xl=excel_io.excel_file(content)
-                ps_name=next((x for x in xl.sheet_names if str(x).strip().upper()=='PAYMENT STATUS'),None)
-                # If the workbook uses a different identity-sheet title, discover a
-                # sheet with recognizable CSP ID + CSP name columns from this same
-                # uploaded BC workbook. Prefer Payment Status whenever present.
-                if ps_name is None:
-                    for candidate_sheet in xl.sheet_names:
-                        try:
-                            candidate_df=excel_io.read_excel(content,sheet_name=candidate_sheet,engine='openpyxl')
-                            candidate_df=normalize_columns(candidate_df)
-                            has_id=any(c in candidate_df.columns for c in ('csp_id','csp_code','csp_code_new','terminal_id'))
-                            has_name=any(c in candidate_df.columns for c in ('csp_name','terminal_name','name'))
-                            if has_id and has_name:
-                                ps_name=candidate_sheet
-                                break
-                        except Exception:
-                            continue
-                # Always scan the current BC workbook for a canonical CSP ID/name
-                # crosswalk. Previously the fallback scan was nested under `if
-                # ps_name`, so it never ran when sheet discovery did not find a
-                # recognized identity sheet.
+def _commission_process(filename,content,sha,sheet_name):
+    # Source-data accuracy takes precedence over upload caching. Always re-parse
+    # commission uploads so the row-level source snapshot is rebuilt from the
+    # current workbook/CSV rather than an older cached snapshot.
+    (df,chosen,sheets,header)=read_uploaded_file(filename,content,sheet_name,'commission')
+    raw_display_df = _strip_accidental_header_row(df.copy())
+    df=normalize_columns(df)
+    # SBI's CSP-wise commission sheet does not carry Rural/Urban. The same
+    # workbook's Payment Status sheet does. Preserve that approved CSP-level
+    # population on the normalized commission source so slab rules can select
+    # the correct geography without guessing.
+    derived_geo = None
+    identity_crosswalk = None
+    if filename.lower().endswith('.xlsx'):
+        try:
+            from io import BytesIO
+            xl=excel_io.excel_file(content)
+            ps_name=next((x for x in xl.sheet_names if str(x).strip().upper()=='PAYMENT STATUS'),None)
+            # If the workbook uses a different identity-sheet title, discover a
+            # sheet with recognizable CSP ID + CSP name columns from this same
+            # uploaded BC workbook. Prefer Payment Status whenever present.
+            if ps_name is None:
                 for candidate_sheet in xl.sheet_names:
                     try:
                         candidate_df=excel_io.read_excel(content,sheet_name=candidate_sheet,engine='openpyxl')
                         candidate_df=normalize_columns(candidate_df)
-                        candidate_id_col=next((c for c in ('csp_id','csp_code','csp_code_new','terminal_id') if c in candidate_df.columns),None)
-                        candidate_name_col=next((c for c in ('csp_name','terminal_name','name') if c in candidate_df.columns),None)
-                        if candidate_id_col and candidate_name_col:
-                            part=candidate_df[[candidate_id_col,candidate_name_col]].copy()
-                            part.columns=['csp_id','csp_name']
-                            part['csp_id']=_clean_csp_ids(part['csp_id'])
-                            part['csp_name']=part['csp_name'].fillna('').astype(str).str.strip()
-                            part=part[part['csp_id'].str.fullmatch(r'1A85\\d{4}',na=False) & part['csp_name'].ne('')]
-                            if not part.empty:
-                                if identity_crosswalk is None or identity_crosswalk.empty:
-                                    identity_crosswalk=part
-                                else:
-                                    identity_crosswalk=pd.concat([identity_crosswalk,part],ignore_index=True)
+                        has_id=any(c in candidate_df.columns for c in ('csp_id','csp_code','csp_code_new','terminal_id'))
+                        has_name=any(c in candidate_df.columns for c in ('csp_name','terminal_name','name'))
+                        if has_id and has_name:
+                            ps_name=candidate_sheet
+                            break
                     except Exception:
                         continue
-                if ps_name:
-                    ps=excel_io.read_excel(content,sheet_name=ps_name,engine='openpyxl')
-                    ps=normalize_columns(ps)
-                    # Use Payment Status as the authoritative CSP ID/name crosswalk for
-                    # this BC upload only. This is period-bound source evidence, not a
-                    # permanent alias list.
-                    id_col=next((c for c in ('csp_id','csp_code','csp_code_new','terminal_id') if c in ps.columns),None)
-                    name_col=next((c for c in ('csp_name','terminal_name','name') if c in ps.columns),None)
-                    if id_col and name_col:
-                        identity_crosswalk=ps[[id_col,name_col]].copy()
-                        identity_crosswalk.columns=['csp_id','csp_name']
-                        identity_crosswalk['csp_id']=_clean_csp_ids(identity_crosswalk['csp_id'])
-                        identity_crosswalk['csp_name']=identity_crosswalk['csp_name'].fillna('').astype(str).str.strip()
-                        identity_crosswalk=identity_crosswalk[identity_crosswalk['csp_id'].str.fullmatch(r'1A85\d{4}',na=False) & identity_crosswalk['csp_name'].ne('')].drop_duplicates()
-                    # Fallback for current BC workbooks whose identity sheet is not
-                    # literally named 'Payment Status' or whose identity columns live
-                    # on another sheet. This is still current-upload evidence only:
-                    # collect valid canonical CSP IDs and names from this workbook,
-                    # then let the roster resolver accept a mapping only when the
-                    # normalized name resolves to exactly one distinct CSP ID.
-                    if identity_crosswalk is None or identity_crosswalk.empty:
-                        identity_frames=[]
-                        for candidate_sheet in xl.sheet_names:
-                            try:
-                                candidate_df=excel_io.read_excel(content,sheet_name=candidate_sheet,engine='openpyxl')
-                                candidate_df=normalize_columns(candidate_df)
-                                candidate_id_col=next((c for c in ('csp_id','csp_code','csp_code_new','terminal_id') if c in candidate_df.columns),None)
-                                candidate_name_col=next((c for c in ('csp_name','terminal_name','name') if c in candidate_df.columns),None)
-                                if candidate_id_col and candidate_name_col:
-                                    part=candidate_df[[candidate_id_col,candidate_name_col]].copy()
-                                    part.columns=['csp_id','csp_name']
-                                    part['csp_id']=_clean_csp_ids(part['csp_id'])
-                                    part['csp_name']=part['csp_name'].fillna('').astype(str).str.strip()
-                                    part=part[part['csp_id'].str.fullmatch(r'1A85\d{4}',na=False) & part['csp_name'].ne('')]
-                                    if not part.empty:
-                                        identity_frames.append(part)
-                            except Exception:
-                                # A malformed/unrelated sheet is not identity evidence.
-                                continue
-                        if identity_frames:
-                            identity_crosswalk=pd.concat(identity_frames,ignore_index=True).drop_duplicates(['csp_id','csp_name'])
-                    # The standard BC workbook already contains the CSP geography
-                    # evidence in Payment Status.POPULATION.  It is a source field,
-                    # not a rate inference.  Preserve the raw population and derive
-                    # only the SBI rule grouping used by the rate engine.
-                    if 'csp_id' not in ps.columns and 'csp_code' in ps.columns:
-                        ps=ps.rename(columns={'csp_code':'csp_id'})
-                    if 'csp_id' in ps.columns and 'population' in ps.columns:
-                        geo=ps[['csp_id','population']].copy()
-                        geo['csp_id']=geo['csp_id'].astype('string').str.strip().str.upper()
-                        geo['population_raw']=geo['population'].astype('string').str.strip().str.upper()
-                        geo=geo[geo['csp_id'].ne('') & geo['population_raw'].ne('')].copy()
-                        geo['channel']=geo['population_raw'].replace({
-                            'SEMI URBAN':'RURAL','SEMI-URBAN':'RURAL','SEMIURBAN':'RURAL',
-                            'URBAN/METRO':'URBAN','METRO':'URBAN'
-                        })
-                        geo=geo[geo['channel'].isin(['RURAL','URBAN'])].copy()
-                        # A CSP with conflicting geography evidence must not be
-                        # assigned whichever row happens to appear first. Exclude
-                        # conflicted CSPs so the financial engine keeps them
-                        # explicitly unresolved until the source is corrected.
-                        geo_counts=geo.groupby('csp_id')['channel'].nunique()
-                        geo_conflicts=set(geo_counts[geo_counts>1].index.tolist())
-                        geo=geo[~geo['csp_id'].isin(geo_conflicts)].drop_duplicates('csp_id',keep='first')
-                        derived_geo=geo[['csp_id','population_raw','channel']].copy()
-                        lookup=derived_geo.set_index('csp_id')['channel']
-                        source_csp_col='csp_id' if 'csp_id' in df.columns else ('csp_code' if 'csp_code' in df.columns else None)
-                        if source_csp_col:
-                            df['channel']=df[source_csp_col].astype('string').str.strip().str.upper().map(lookup)
-            except Exception as exc:
-                derived_geo = None
-                v_geo_note = f'Automatic CSP geography extraction was unavailable: {exc}'
-            else:
-                v_geo_note = None
+            # Always scan the current BC workbook for a canonical CSP ID/name
+            # crosswalk. Previously the fallback scan was nested under `if
+            # ps_name`, so it never ran when sheet discovery did not find a
+            # recognized identity sheet.
+            for candidate_sheet in xl.sheet_names:
+                try:
+                    candidate_df=excel_io.read_excel(content,sheet_name=candidate_sheet,engine='openpyxl')
+                    candidate_df=normalize_columns(candidate_df)
+                    candidate_id_col=next((c for c in ('csp_id','csp_code','csp_code_new','terminal_id') if c in candidate_df.columns),None)
+                    candidate_name_col=next((c for c in ('csp_name','terminal_name','name') if c in candidate_df.columns),None)
+                    if candidate_id_col and candidate_name_col:
+                        part=candidate_df[[candidate_id_col,candidate_name_col]].copy()
+                        part.columns=['csp_id','csp_name']
+                        part['csp_id']=_clean_csp_ids(part['csp_id'])
+                        part['csp_name']=part['csp_name'].fillna('').astype(str).str.strip()
+                        part=part[part['csp_id'].str.fullmatch(r'1A85\d{4}',na=False) & part['csp_name'].ne('')]
+                        if not part.empty:
+                            if identity_crosswalk is None or identity_crosswalk.empty:
+                                identity_crosswalk=part
+                            else:
+                                identity_crosswalk=pd.concat([identity_crosswalk,part],ignore_index=True)
+                except Exception:
+                    continue
+            if ps_name:
+                ps=excel_io.read_excel(content,sheet_name=ps_name,engine='openpyxl')
+                ps=normalize_columns(ps)
+                # Use Payment Status as the authoritative CSP ID/name crosswalk for
+                # this BC upload only. This is period-bound source evidence, not a
+                # permanent alias list.
+                id_col=next((c for c in ('csp_id','csp_code','csp_code_new','terminal_id') if c in ps.columns),None)
+                name_col=next((c for c in ('csp_name','terminal_name','name') if c in ps.columns),None)
+                if id_col and name_col:
+                    identity_crosswalk=ps[[id_col,name_col]].copy()
+                    identity_crosswalk.columns=['csp_id','csp_name']
+                    identity_crosswalk['csp_id']=_clean_csp_ids(identity_crosswalk['csp_id'])
+                    identity_crosswalk['csp_name']=identity_crosswalk['csp_name'].fillna('').astype(str).str.strip()
+                    identity_crosswalk=identity_crosswalk[identity_crosswalk['csp_id'].str.fullmatch(r'1A85\d{4}',na=False) & identity_crosswalk['csp_name'].ne('')].drop_duplicates()
+                # Fallback for current BC workbooks whose identity sheet is not
+                # literally named 'Payment Status' or whose identity columns live
+                # on another sheet. This is still current-upload evidence only:
+                # collect valid canonical CSP IDs and names from this workbook,
+                # then let the roster resolver accept a mapping only when the
+                # normalized name resolves to exactly one distinct CSP ID.
+                if identity_crosswalk is None or identity_crosswalk.empty:
+                    identity_frames=[]
+                    for candidate_sheet in xl.sheet_names:
+                        try:
+                            candidate_df=excel_io.read_excel(content,sheet_name=candidate_sheet,engine='openpyxl')
+                            candidate_df=normalize_columns(candidate_df)
+                            candidate_id_col=next((c for c in ('csp_id','csp_code','csp_code_new','terminal_id') if c in candidate_df.columns),None)
+                            candidate_name_col=next((c for c in ('csp_name','terminal_name','name') if c in candidate_df.columns),None)
+                            if candidate_id_col and candidate_name_col:
+                                part=candidate_df[[candidate_id_col,candidate_name_col]].copy()
+                                part.columns=['csp_id','csp_name']
+                                part['csp_id']=_clean_csp_ids(part['csp_id'])
+                                part['csp_name']=part['csp_name'].fillna('').astype(str).str.strip()
+                                part=part[part['csp_id'].str.fullmatch(r'1A85\d{4}',na=False) & part['csp_name'].ne('')]
+                                if not part.empty:
+                                    identity_frames.append(part)
+                        except Exception:
+                            # A malformed/unrelated sheet is not identity evidence.
+                            continue
+                    if identity_frames:
+                        identity_crosswalk=pd.concat(identity_frames,ignore_index=True).drop_duplicates(['csp_id','csp_name'])
+                # The standard BC workbook already contains the CSP geography
+                # evidence in Payment Status.POPULATION.  It is a source field,
+                # not a rate inference.  Preserve the raw population and derive
+                # only the SBI rule grouping used by the rate engine.
+                if 'csp_id' not in ps.columns and 'csp_code' in ps.columns:
+                    ps=ps.rename(columns={'csp_code':'csp_id'})
+                if 'csp_id' in ps.columns and 'population' in ps.columns:
+                    geo=ps[['csp_id','population']].copy()
+                    geo['csp_id']=geo['csp_id'].astype('string').str.strip().str.upper()
+                    geo['population_raw']=geo['population'].astype('string').str.strip().str.upper()
+                    geo=geo[geo['csp_id'].ne('') & geo['population_raw'].ne('')].copy()
+                    geo['channel']=geo['population_raw'].replace({
+                        'SEMI URBAN':'RURAL','SEMI-URBAN':'RURAL','SEMIURBAN':'RURAL',
+                        'URBAN/METRO':'URBAN','METRO':'URBAN'
+                    })
+                    geo=geo[geo['channel'].isin(['RURAL','URBAN'])].copy()
+                    # A CSP with conflicting geography evidence must not be
+                    # assigned whichever row happens to appear first. Exclude
+                    # conflicted CSPs so the financial engine keeps them
+                    # explicitly unresolved until the source is corrected.
+                    geo_counts=geo.groupby('csp_id')['channel'].nunique()
+                    geo_conflicts=set(geo_counts[geo_counts>1].index.tolist())
+                    geo=geo[~geo['csp_id'].isin(geo_conflicts)].drop_duplicates('csp_id',keep='first')
+                    derived_geo=geo[['csp_id','population_raw','channel']].copy()
+                    lookup=derived_geo.set_index('csp_id')['channel']
+                    source_csp_col='csp_id' if 'csp_id' in df.columns else ('csp_code' if 'csp_code' in df.columns else None)
+                    if source_csp_col:
+                        df['channel']=df[source_csp_col].astype('string').str.strip().str.upper().map(lookup)
+        except Exception as exc:
+            derived_geo = None
+            v_geo_note = f'Automatic CSP geography extraction was unavailable: {exc}'
         else:
             v_geo_note = None
-        std,v=validate_commission_data(df); v=_validation_with_columns(v,std)
-        if file.filename.lower().endswith('.xlsx'):
-            v['workbook_source_controls']=_bc_workbook_source_controls(content, std)
-        v['parser_version']=COMMISSION_PARSER_VERSION
-        if not v.get('valid'):
-            record_upload_failure('commission', file.filename, 'BC commission upload did not pass validation: ' + ' | '.join(map(str, v.get('errors') or v.get('missing_columns') or ['source validation failed'])))
-        if v['valid']:
-            # Preserve the Rural CSP master across BC-report uploads. Its month is
-            # independently checked by /rural-commission, so stale evidence is never
-            # silently used; it remains available if it matches the newly uploaded
-            # period regardless of upload order.
-            prepare_source_upload('commission',sha)
-            # A replacement BC source invalidates any geography extracted from the
-            # previous period. For the standard SBI workbook we immediately rebuild
-            # geography from Payment Status.POPULATION, so no manual upload is needed.
-            clear_source('csp_geography')
-            try:
-                GEO.joinpath('latest_csp_geography.csv').unlink()
-            except FileNotFoundError:
-                pass
-            clear_cache()
-            std.to_csv(CM/'latest_commission.csv',index=False)
-            raw_display_df.to_csv(CM/'latest_commission_raw.csv',index=False)
-            period_start,period_end=_commission_source_period_bounds(
-                std['commission_date'] if 'commission_date' in std.columns else None,
-                v.get('commission_date_granularity'),
-            )
-            extra={'validation':v,'raw_rows':int(df.attrs.get('source_physical_rows_after_header',len(df))),'source_data_rows':int(len(raw_display_df)),'blank_rows_after_header':int(df.attrs.get('blank_rows_after_header',0)),'stored_rows':len(std),'columns_stored':len(std.columns),'has_date':bool('commission_date' in std.columns and parse_date_series(std['commission_date']).notna().any()),'date_granularity':v.get('commission_date_granularity'),'workbook_source_controls':v.get('workbook_source_controls')}
-            save_source('commission',file.filename,chosen,len(std),period_start,period_end,extra=extra,sha256=sha)
-            # Replace identity crosswalk on every BC report upload; it is tied to the
-            # current commission batch and must never survive into another period.
-            if identity_crosswalk is not None and not identity_crosswalk.empty:
-                # Keep repeated rows in the current BC Payment Status crosswalk.
-                # Repeated CSP IDs are not inherently ambiguous: exports can repeat
-                # the same CSP with the same normalized name. Resolution later maps
-                # a roster name only when it identifies exactly one canonical CSP ID.
-                # If one name maps to multiple IDs, the roster upload remains blocked.
-                identity_crosswalk=identity_crosswalk.drop_duplicates(['csp_id','csp_name'])
-                identity_crosswalk.to_csv(CSP_IDENTITY,index=False)
-                cm_meta=load_metadata().get('commission') or {}
-                identity_period=_month_from_text(file.filename) or _month_from_text(chosen or '')
-                CSP_IDENTITY_META.write_text(json.dumps({'source':'Current BC Report identity crosswalk (Payment Status preferred; unique-ID/name sheet fallback)','filename':file.filename,'sha256':sha,'batch_id':cm_meta.get('batch_id'),'period':identity_period,'rows':int(len(identity_crosswalk))},indent=2),encoding='utf-8')
-            else:
-                for identity_path in (CSP_IDENTITY,CSP_IDENTITY_META):
-                    try: identity_path.unlink()
-                    except FileNotFoundError: pass
-            # Auto-register geography as a first-class source when it came from the
-            # BC workbook itself. This is stronger than asking the operator to re-key
-            # the same CSP classification into a separate master.
-            if derived_geo is not None and not derived_geo.empty:
-                derived_geo[['csp_id','channel']].to_csv(GEO/'latest_csp_geography.csv',index=False)
-                geo_validation={
-                    'valid': True,
-                    'source': 'BC Report / Payment Status.POPULATION',
-                    'source_file': file.filename,
-                    'rows': int(len(derived_geo)),
-                    'unique_csp_rows': int(derived_geo['csp_id'].nunique()),
-                    'conflicting_csp_count': int(len(geo_conflicts)),
-                    'conflicting_csps': sorted(geo_conflicts)[:100],
-                    'population_distribution': {str(k): int(v) for k,v in derived_geo['population_raw'].value_counts().to_dict().items()},
-                    'rule_geography_distribution': {str(k): int(v) for k,v in derived_geo['channel'].value_counts().to_dict().items()},
-                    'mapping': 'RURAL + SEMI URBAN -> RURAL; URBAN + METRO -> URBAN',
-                    'no_geography_inference': True,
-                    'coverage_note': 'Geography is sourced from the BC workbook Payment Status.POPULATION; no CSP geography was inferred from commission amount. Conflicting CSP geography is left unresolved rather than selecting an arbitrary row.'
-                }
-                save_source('csp_geography',f'{file.filename} :: Payment Status.POPULATION','Payment Status',len(derived_geo),extra={'validation':geo_validation,'derived':True,'parent_source_sha256':sha},sha256=sha)
-                v['csp_geography_source']='BC Report / Payment Status.POPULATION'
-                v['csp_geography_rows']=int(len(derived_geo))
-                v['csp_geography_distribution']=geo_validation['population_distribution']
-                if geo_conflicts:
-                    v.setdefault('warnings',[]).append(f'{len(geo_conflicts)} CSP(s) have conflicting Rural/Urban evidence in Payment Status; those CSPs were left without derived geography and remain conditional for geography-dependent SBI rules.')
-            elif v_geo_note:
-                v.setdefault('warnings',[]).append(v_geo_note)
-            _refresh_processing_snapshot()
-        v['selected_sheet']=chosen; v['header_row_zero_based']=header
-        return _response({'file_type':'commission','filename':file.filename,'sheet_name':chosen,'available_sheets':sheets,'saved':v['valid'],'validation':v,'columns':list(std.columns),'preview':preview_dataframe(std)})
+    else:
+        v_geo_note = None
+    std,v=validate_commission_data(df); v=_validation_with_columns(v,std)
+    if filename.lower().endswith('.xlsx'):
+        v['workbook_source_controls']=_bc_workbook_source_controls(content, std)
+    v['parser_version']=COMMISSION_PARSER_VERSION
+    if not v.get('valid'):
+        record_upload_failure('commission', filename, 'BC commission upload did not pass validation: ' + ' | '.join(map(str, v.get('errors') or v.get('missing_columns') or ['source validation failed'])))
+    if v['valid']:
+        # Preserve the Rural CSP master across BC-report uploads. Its month is
+        # independently checked by /rural-commission, so stale evidence is never
+        # silently used; it remains available if it matches the newly uploaded
+        # period regardless of upload order.
+        prepare_source_upload('commission',sha)
+        # A replacement BC source invalidates any geography extracted from the
+        # previous period. For the standard SBI workbook we immediately rebuild
+        # geography from Payment Status.POPULATION, so no manual upload is needed.
+        clear_source('csp_geography')
+        try:
+            GEO.joinpath('latest_csp_geography.csv').unlink()
+        except FileNotFoundError:
+            pass
+        _atomic_csv(std, CM/'latest_commission.csv')
+        _atomic_csv(raw_display_df, CM/'latest_commission_raw.csv')
+        period_start,period_end=_commission_source_period_bounds(
+            std['commission_date'] if 'commission_date' in std.columns else None,
+            v.get('commission_date_granularity'),
+        )
+        extra={'validation':v,'raw_rows':int(df.attrs.get('source_physical_rows_after_header',len(df))),'source_data_rows':int(len(raw_display_df)),'blank_rows_after_header':int(df.attrs.get('blank_rows_after_header',0)),'stored_rows':len(std),'columns_stored':len(std.columns),'has_date':bool('commission_date' in std.columns and parse_date_series(std['commission_date']).notna().any()),'date_granularity':v.get('commission_date_granularity'),'workbook_source_controls':v.get('workbook_source_controls')}
+        save_source('commission',filename,chosen,len(std),period_start,period_end,extra=extra,sha256=sha)
+        clear_cache()          # after the source files and metadata were written
+        # Replace identity crosswalk on every BC report upload; it is tied to the
+        # current commission batch and must never survive into another period.
+        if identity_crosswalk is not None and not identity_crosswalk.empty:
+            # Keep repeated rows in the current BC Payment Status crosswalk.
+            # Repeated CSP IDs are not inherently ambiguous: exports can repeat
+            # the same CSP with the same normalized name. Resolution later maps
+            # a roster name only when it identifies exactly one canonical CSP ID.
+            # If one name maps to multiple IDs, the roster upload remains blocked.
+            identity_crosswalk=identity_crosswalk.drop_duplicates(['csp_id','csp_name'])
+            _atomic_csv(identity_crosswalk, CSP_IDENTITY)
+            cm_meta=load_metadata().get('commission') or {}
+            identity_period=_month_from_text(filename) or _month_from_text(chosen or '')
+            CSP_IDENTITY_META.write_text(json.dumps({'source':'Current BC Report identity crosswalk (Payment Status preferred; unique-ID/name sheet fallback)','filename':filename,'sha256':sha,'batch_id':cm_meta.get('batch_id'),'period':identity_period,'rows':int(len(identity_crosswalk))},indent=2),encoding='utf-8')
+        else:
+            for identity_path in (CSP_IDENTITY,CSP_IDENTITY_META):
+                try: identity_path.unlink()
+                except FileNotFoundError: pass
+        # Auto-register geography as a first-class source when it came from the
+        # BC workbook itself. This is stronger than asking the operator to re-key
+        # the same CSP classification into a separate master.
+        if derived_geo is not None and not derived_geo.empty:
+            _atomic_csv(derived_geo[['csp_id','channel']], GEO/'latest_csp_geography.csv')
+            geo_validation={
+                'valid': True,
+                'source': 'BC Report / Payment Status.POPULATION',
+                'source_file': filename,
+                'rows': int(len(derived_geo)),
+                'unique_csp_rows': int(derived_geo['csp_id'].nunique()),
+                'conflicting_csp_count': int(len(geo_conflicts)),
+                'conflicting_csps': sorted(geo_conflicts)[:100],
+                'population_distribution': {str(k): int(v) for k,v in derived_geo['population_raw'].value_counts().to_dict().items()},
+                'rule_geography_distribution': {str(k): int(v) for k,v in derived_geo['channel'].value_counts().to_dict().items()},
+                'mapping': 'RURAL + SEMI URBAN -> RURAL; URBAN + METRO -> URBAN',
+                'no_geography_inference': True,
+                'coverage_note': 'Geography is sourced from the BC workbook Payment Status.POPULATION; no CSP geography was inferred from commission amount. Conflicting CSP geography is left unresolved rather than selecting an arbitrary row.'
+            }
+            save_source('csp_geography',f'{filename} :: Payment Status.POPULATION','Payment Status',len(derived_geo),extra={'validation':geo_validation,'derived':True,'parent_source_sha256':sha},sha256=sha)
+            v['csp_geography_source']='BC Report / Payment Status.POPULATION'
+            v['csp_geography_rows']=int(len(derived_geo))
+            v['csp_geography_distribution']=geo_validation['population_distribution']
+            if geo_conflicts:
+                v.setdefault('warnings',[]).append(f'{len(geo_conflicts)} CSP(s) have conflicting Rural/Urban evidence in Payment Status; those CSPs were left without derived geography and remain conditional for geography-dependent SBI rules.')
+        elif v_geo_note:
+            v.setdefault('warnings',[]).append(v_geo_note)
+        _refresh_processing_snapshot()
+    v['selected_sheet']=chosen; v['header_row_zero_based']=header
+    return _response({'file_type':'commission','filename':filename,'sheet_name':chosen,'available_sheets':sheets,'saved':v['valid'],'validation':v,'columns':list(std.columns),'preview':preview_dataframe(std)})
+
+@router.post('/commission')
+async def commission(file:UploadFile=File(...),sheet_name:Optional[str]=Form(None)):
+    try:
+        content,sha=await _read(file,sheet_name,'commission')
+        return await run_in_threadpool(_locked,_commission_process,file.filename,content,sha,sheet_name)
     except HTTPException as exc:
         record_upload_failure('commission', getattr(file, 'filename', ''), str(exc.detail))
         raise
     except Exception as e:
-        record_upload_failure('commission', getattr(file, 'filename', ''), str(e))
-        raise HTTPException(400,str(e))
+        log.exception('Commission upload failed')
+        msg=_user_message(e)
+        record_upload_failure('commission', getattr(file, 'filename', ''), msg)
+        raise HTTPException(400,msg)
 
 def _month_from_text(value):
     """Return YYYY-MM from an explicit month/year label without guessing a year."""
@@ -633,12 +716,30 @@ def _passbook_count_column(columns):
             candidates.append((c, 0 if has_count_word else 1))
     return min(candidates, key=lambda item:item[1])[0] if candidates else None
 
+def _combine_social_frames(frames, sheets):
+    """Concatenate per-sheet PMJJBY/PMSBY frames; drop a row only if an identical row came from another sheet."""
+    kept=[]; first_sheet={}; cross=0
+    for f,sheet in zip(frames,sheets):
+        keep=[]
+        for key in map(lambda r: tuple(map(str,r)), f[['csp_id','transaction_type','count','premium','period']].itertuples(index=False,name=None)):
+            origin=first_sheet.setdefault(key,sheet)
+            if origin!=sheet:
+                keep.append(False); cross+=1
+            else:
+                keep.append(True)
+        f=f.loc[keep]
+        kept.append(f)
+    out=pd.concat(kept,ignore_index=True)
+    within=int(out.astype(str).duplicated(keep='first').sum()) if len(out) else 0
+    return out,cross,within
+
+
 @router.post('/social-security-counts')
 async def social_security_counts(file:UploadFile=File(...),sheet_name:Optional[str]=Form(None)):
     """Upload PMJJBY/PMSBY evidence in long form or scheme-specific month-column sheets."""
     try:
         content,sha=await _read(file,sheet_name,'social_security_counts')
-        frames=[]; mapped_all={}; selected=[]
+        frames=[]; frame_sheets=[]; mapped_all={}; selected=[]
         excluded_non_csp_rows = 0
         for chosen,source in _read_supplement_sheets(content,file.filename,sheet_name):
             raw=_clean_supplement_columns(source)
@@ -665,7 +766,7 @@ async def social_security_counts(file:UploadFile=File(...),sheet_name:Optional[s
                     })
                     wide = wide[wide['count'].notna() & wide['count'].gt(0)]
                     if not wide.empty and period_from_file:
-                        frames.append(wide[['csp_id','transaction_type','count','premium','period']].copy())
+                        frames.append(wide[['csp_id','transaction_type','count','premium','period']].copy()); frame_sheets.append(chosen)
                         mapped_all[str(chosen or 'CSV')] = {'csp_id': csp_col, f'{scheme.lower()}_count': count_col}
                         if chosen and chosen not in selected: selected.append(chosen)
                 continue
@@ -730,23 +831,25 @@ async def social_security_counts(file:UploadFile=File(...),sheet_name:Optional[s
             invalid=~df['csp_id'].str.match(r'^1A85\d{4}$',na=False) | ~df['transaction_type'].isin(['PMJJBY','PMSBY']) | df['count'].isna() | df['count'].le(0) | df['premium'].lt(0) | df['period'].isna()
             if invalid.any():
                 raise HTTPException(400,f'PMJJBY/PMSBY source has {int(invalid.sum())} invalid populated row(s). Check CSP IDs, scheme, positive count and period. If the workbook has separate PMJJBY/PMSBY sheets, upload both sheets together without selecting only one.')
-            frames.append(df[['csp_id','transaction_type','count','premium','period']].copy())
+            frames.append(df[['csp_id','transaction_type','count','premium','period']].copy()); frame_sheets.append(chosen)
             mapped_all[str(chosen or 'CSV')]=mapped
             selected.append(chosen or 'CSV')
         if not frames:
             raise HTTPException(400,'No PMJJBY/PMSBY data rows found. Expected CSP Code and either Count + Period or a month-year count column, with scheme identifiable from a column or sheet name and premium evidence.')
-        out=pd.concat(frames,ignore_index=True).drop_duplicates()
+        # Identical rows are dropped only when the same row appears on DIFFERENT sheets (a duplicated sheet). Identical rows
+        # inside one sheet are real separate records and are kept and summed, so counts are never understated.
+        out,cross_sheet_dups,within_sheet_dups=_combine_social_frames(frames,frame_sheets)
         out['source_file']=file.filename
-        out.groupby(['csp_id','transaction_type','premium','period'],as_index=False,dropna=False)['count'].sum().to_csv(SOCIAL_COUNTS,index=False)
+        _atomic_csv(out.groupby(['csp_id','transaction_type','premium','period'],as_index=False,dropna=False)['count'].sum(), SOCIAL_COUNTS)
         # Unresolved CSP identity exceptions are preserved; only a current-period
         # authoritative crosswalk may resolve them.
         periods=sorted(out['period'].unique().tolist()); start=_month_bounds(periods[0])[0] if len(periods)==1 else None; end=_month_bounds(periods[0])[1] if len(periods)==1 else None
-        validation={'valid':True,'rows':len(out),'periods':periods,'mapped_columns':mapped_all,'sheets_read':selected,'premium_evidence':'PRESENT' if out['premium'].notna().all() else 'NOT_PROVIDED_IN_SOURCE','premium_missing_rows':int(out['premium'].isna().sum()),'non_csp_summary_rows_excluded':int(excluded_non_csp_rows),'manual_csp_mappings':{},'manual_csp_mapped_rows':0,'commission_calculation':'count × approved period-specific commission rate; premium is not inferred','parser_version':'62.6.106-period-agnostic-social-security-no-stale-alias'}
+        validation={'valid':True,'rows':len(out),'periods':periods,'mapped_columns':mapped_all,'sheets_read':selected,'premium_evidence':'PRESENT' if out['premium'].notna().all() else 'NOT_PROVIDED_IN_SOURCE','premium_missing_rows':int(out['premium'].isna().sum()),'non_csp_summary_rows_excluded':int(excluded_non_csp_rows),'duplicate_rows_across_sheets_dropped':int(cross_sheet_dups),'identical_rows_within_a_sheet_kept_and_summed':int(within_sheet_dups),'manual_csp_mappings':{},'manual_csp_mapped_rows':0,'commission_calculation':'count × approved period-specific commission rate; premium is not inferred','parser_version':'62.6.106-period-agnostic-social-security-no-stale-alias'}
         save_source('social_security_counts',file.filename,','.join(selected),len(out),start,end,extra={'validation':validation},sha256=sha)
         clear_cache()
         return _response({'file_type':'social_security_counts','filename':file.filename,'sheet_name':','.join(selected),'saved':True,'validation':validation})
     except HTTPException: raise
-    except Exception as e: raise HTTPException(400,f'PMJJBY/PMSBY upload failed: {e}')
+    except Exception as e: log.exception('PMJJBY/PMSBY upload failed'); raise HTTPException(400,f'PMJJBY/PMSBY upload failed: {_user_message(e)}')
 
 @router.post('/passbook-printing-counts')
 async def passbook_printing_counts(file:UploadFile=File(...),sheet_name:Optional[str]=Form(None)):
@@ -801,26 +904,27 @@ async def passbook_printing_counts(file:UploadFile=File(...),sheet_name:Optional
         raw=raw[raw['count'].notna() & raw['count'].gt(0)].copy()
         valid_id=raw['csp_id'].str.match(r'^1A85\d{4}$',na=False)
         valid_period=raw['period'].notna() & raw['period'].astype(str).str.match(r'^20\d{2}-(0[1-9]|1[0-2])$',na=False)
-        valid=valid_id & valid_period
+        whole_count=(raw['count']%1==0)          # a print count is a whole number; a fraction is an exception, not silently kept
+        valid=valid_id & valid_period & whole_count
         exception_rows=raw.loc[~valid,['csp_id','count','period']].copy()
         if not exception_rows.empty:
             exception_rows['source_file']=file.filename
-            exception_rows['reason']=exception_rows.apply(lambda r: 'INVALID_OR_MISSING_CSP_CODE' if not re.fullmatch(r'1A85\d{4}',str(r['csp_id'] or '').strip().upper()) else 'INVALID_OR_MISSING_PERIOD',axis=1)
-            exception_rows.to_csv(PASSBOOK_EXCEPTIONS,index=False)
+            exception_rows['reason']=exception_rows.apply(lambda r: 'INVALID_OR_MISSING_CSP_CODE' if not re.fullmatch(r'1A85\d{4}',str(r['csp_id'] or '').strip().upper()) else ('INVALID_OR_MISSING_PERIOD' if not re.fullmatch(r'20\d{2}-(0[1-9]|1[0-2])',str(r['period'] or '').strip()) else 'COUNT_NOT_A_WHOLE_NUMBER'),axis=1)
+            _atomic_csv(exception_rows, PASSBOOK_EXCEPTIONS)
         else:
             PASSBOOK_EXCEPTIONS.unlink(missing_ok=True)
         raw=raw.loc[valid].copy()
         if raw.empty:
             raise HTTPException(400,'Passbook source has no valid CSP-coded rows for reconciliation. Populated invalid rows were preserved as exceptions; correct CSP Code and re-upload.')
         out=raw[['csp_id','transaction_type','count','population','rate','period']].copy(); out['source_file']=file.filename
-        out.to_csv(PASSBOOK_COUNTS,index=False)
+        _atomic_csv(out, PASSBOOK_COUNTS)
         periods=sorted(out['period'].unique().tolist()); start=_month_bounds(periods[0])[0] if len(periods)==1 else None; end=_month_bounds(periods[-1])[1] if len(periods)==1 else None
         validation={'valid':True,'rows':len(out),'periods':periods,'mapped_columns':mapped,'geography_source':'Current BC commission workbook POPULATION; supplemental population/rate ignored for calculation','invalid_populated_rows_preserved_as_exceptions':int(len(exception_rows)),'exception_count':int(len(exception_rows)),'exception_print_count':int(pd.to_numeric(exception_rows['count'],errors='coerce').fillna(0).sum()) if not exception_rows.empty else 0,'exception_file':PASSBOOK_EXCEPTIONS.name if not exception_rows.empty else None,'manual_csp_mappings':{},'manual_csp_mapped_rows':0,'parser_version':'62.6.127-passbook-printer-actual-amount-fix'}
         save_source('passbook_printing_counts',file.filename,chosen,len(out),start,end,extra={'validation':validation},sha256=sha)
         clear_cache()
         return _response({'file_type':'passbook_printing_counts','filename':file.filename,'sheet_name':chosen,'saved':True,'validation':validation})
     except HTTPException: raise
-    except Exception as e: raise HTTPException(400,f'Passbook printing upload failed: {e}')
+    except Exception as e: log.exception('Passbook printing upload failed'); raise HTTPException(400,f'Passbook printing upload failed: {_user_message(e)}')
 
 @router.post('/rural-csp')
 async def rural_csp(file:UploadFile=File(...)):
@@ -848,10 +952,11 @@ async def rural_csp(file:UploadFile=File(...)):
     except Exception as e:
         # Make the common wrong-file selection actionable without accepting an
         # unrelated permanent rules workbook as a period-specific eligibility roster.
-        message = str(e)
-        if 'could not find rural csp sheet' in message.lower() and 'expected_commission_rule' in file.filename.lower():
+        raw_message = str(e); message = _user_message(e)
+        if 'could not find rural csp sheet' in raw_message.lower() and 'expected_commission_rule' in file.filename.lower():
             message = ('The selected file appears to be the permanent SBI Expected Commission Rule workbook, not the Rural CSP Eligibility List. '
                        'Upload the current-period Rural CSP roster containing CSP ID and a month-labelled Total Login Day column (for example, Total Login Day Aug-26).')
+        log.exception('Rural CSP upload failed')
         raise HTTPException(400,f'Rural CSP upload failed: {message}')
 
 @router.post('/rural_csp')
@@ -869,7 +974,7 @@ async def csp_geography(file:UploadFile=File(...),sheet_name:Optional[str]=Form(
             save_source('csp_geography',file.filename,old.get('sheet_name'),old.get('rows',0),extra={'validation':cached.get('validation',{})},sha256=sha)
             return _response(cached)
         from io import BytesIO
-        df=excel_io.read_excel(content,sheet_name=sheet_name,engine='openpyxl') if file.filename.lower().endswith('.xlsx') else pd.read_csv(BytesIO(content))
+        df=excel_io.read_excel(content,sheet_name=(sheet_name or 0),engine='openpyxl') if file.filename.lower().endswith('.xlsx') else pd.read_csv(BytesIO(content))
         df.columns=(df.columns.astype(str).str.strip().str.lower().str.replace(r'[^a-z0-9]+','_',regex=True).str.strip('_'))
         aliases={'csp_id':['csp_code','csp_id','csp','csp_code_new'],'channel':['geography','channel','location_type','area_type']}
         ren={};
@@ -885,12 +990,12 @@ async def csp_geography(file:UploadFile=File(...),sheet_name:Optional[str]=Form(
         valid=df['csp_id'].ne('') & df['channel'].isin(['RURAL','URBAN'])
         validation={'valid':not missing and not invalid and dup==0 and int(valid.sum())==len(df),'rows':len(df),'processable_rows':int(valid.sum()),'missing_columns':missing,'invalid_geography_values':invalid,'duplicate_csp_rows':dup,'mapped_columns':ren}
         if not validation['valid']: raise HTTPException(400,'CSP geography validation failed: '+str(validation))
-        df[['csp_id','channel']].to_csv(GEO/'latest_csp_geography.csv',index=False)
+        _atomic_csv(df[['csp_id','channel']], GEO/'latest_csp_geography.csv')
         clear_cache()
         save_source('csp_geography',file.filename,sheet_name,len(df),extra={'validation':validation},sha256=sha)
         return _response({'file_type':'csp_geography','filename':file.filename,'saved':True,'validation':validation})
     except HTTPException: raise
-    except Exception as e: raise HTTPException(400,f'CSP geography upload failed: {e}')
+    except Exception as e: log.exception('CSP geography upload failed'); raise HTTPException(400,f'CSP geography upload failed: {_user_message(e)}')
 
 @router.post('/rate-master')
 async def rate_master(file:UploadFile=File(...),sheet_name:Optional[str]=Form(None)):
@@ -939,7 +1044,7 @@ async def rate_master(file:UploadFile=File(...),sheet_name:Optional[str]=Form(No
             from app.services.rate_master import apply_sbi_pdf_schedule_rules
             std=apply_sbi_pdf_schedule_rules(std)
             clear_cache()
-            std.to_csv(RM/'latest_rate_master.csv',index=False)
+            _atomic_csv(std, RM/'latest_rate_master.csv')
             save_source('rate_master',file.filename,chosen,len(std),extra={'rules':len(std),'transaction_types':int(std['transaction_type'].nunique()) if 'transaction_type' in std else 0,'validation':v},sha256=sha)
             # Preserve the original consolidated SBI rule workbook as a first-class
             # source sheet, separate from the normalized executable rule table.
@@ -959,7 +1064,8 @@ async def rate_master(file:UploadFile=File(...),sheet_name:Optional[str]=Form(No
             _refresh_processing_snapshot()
         return _response({'file_type':'rate_master','filename':file.filename,'sheet_name':chosen,'available_sheets':sheets,'saved':v['valid'],'validation':v,'columns':list(std.columns),'preview':preview_dataframe(std)})
     except HTTPException: raise
-    except Exception as e: raise HTTPException(400,str(e))
+    except Exception as e:
+        log.exception('Rate master upload failed'); raise HTTPException(400,_user_message(e))
 
 
 @router.post('/expected-commission-rule')
@@ -1019,7 +1125,12 @@ async def women_csp_roster(file:UploadFile=File(...),sheet_name:Optional[str]=Fo
             df['period']=df['period'].map(lambda x: (str(x).strip() if re.fullmatch(r'20\d{2}-(0[1-9]|1[0-2])',str(x).strip()) else _month_from_text(x)))
             df['csp_id']=_clean_csp_ids(df['csp_id'])
             df['csp_name']=df['csp_name'].fillna('').astype(str).str.strip()
-            df['transaction_count']=pd.to_numeric(df['transaction_count'],errors='coerce')
+            # A CSP listed with an EMPTY count cell had no transactions that month: count 0.
+            # Text that is not a number (e.g. "abc") is still rejected below.
+            _raw_count=df['transaction_count']
+            _was_blank=_raw_count.isna() | _raw_count.astype(str).str.strip().isin({'','nan','None','<NA>'})
+            df['transaction_count']=pd.to_numeric(_raw_count,errors='coerce')
+            df.loc[_was_blank,'transaction_count']=0
             # Drop blank/footer rows only; populated records with invalid counts are rejected.
             populated=df['csp_id'].ne('') | df['csp_name'].ne('')
             df=df[populated].copy()
@@ -1054,7 +1165,7 @@ async def women_csp_roster(file:UploadFile=File(...),sheet_name:Optional[str]=Fo
                 # not to the global active_batch_id. Other legitimate uploads can
                 # advance active_batch_id without replacing the BC report; requiring
                 # active_batch_id equality made valid Payment Status identities fail
-                # to resolve (e.g. roster ID 'OTHER ISSUE' for Sample Agent).
+                # to resolve (e.g. roster ID 'OTHER ISSUE' for Khushbu Khushbu).
                 # The crosswalk must still match both the commission batch and file
                 # SHA-256, and any detected month must match the roster period.
                 current_bc_sha=str(current_meta.get('sha256') or '')
@@ -1135,7 +1246,7 @@ async def women_csp_roster(file:UploadFile=File(...),sheet_name:Optional[str]=Fo
         if out['csp_id'].duplicated().any():
             dups=out.loc[out['csp_id'].duplicated(keep=False),'csp_id'].unique().tolist()[:10]
             raise HTTPException(400,f'Women CSP roster contains duplicate CSP IDs after alias correction: {dups}.')
-        out.to_csv(WOMEN_COUNTS,index=False)
+        _atomic_csv(out, WOMEN_COUNTS)
         period=next(iter(periods))
         meta={'filename':file.filename,'sha256':sha,'sheet_name':','.join(selected),'period':period,'periods':[period], 'rows':len(out),'mapped_columns':mapped_all,'approved_alias_mappings':aliases,'alias_mapped_rows':mapped_rows,'parser_version':'women-csp-roster-v4-current-workbook-identity-sheet-discovery'}
         WOMEN_META.write_text(json.dumps(meta,indent=2),encoding='utf-8')
@@ -1143,7 +1254,7 @@ async def women_csp_roster(file:UploadFile=File(...),sheet_name:Optional[str]=Fo
         clear_cache()
         return _response({'file_type':'women_csp_roster','filename':file.filename,'sheet_name':','.join(selected),'saved':True,'validation':{'valid':True,'rows':len(out),'periods':[period],'mapped_columns':mapped_all,'approved_alias_mappings':aliases,'alias_mapped_rows':mapped_rows,'note':'Rule 24 is permanent and month-independent; only the roster is period-specific.'}})
     except HTTPException: raise
-    except Exception as e: raise HTTPException(400,f'Women CSP roster upload failed: {e}')
+    except Exception as e: log.exception('Women CSP roster upload failed'); raise HTTPException(400,f'Women CSP roster upload failed: {_user_message(e)}')
 
 @router.get('/women-csp-incentive/reconciliation')
 def women_csp_incentive_reconciliation():
@@ -1259,25 +1370,27 @@ async def dfs_incentive(file:UploadFile=File(...),sheet_name:Optional[str]=Form(
         df=df[df['slab'].notna() & df['slab'].ne('') & identity_present].copy()
         # A source row whose legacy 'Total Login Day' field contains a number rather than a CSP ID is retained as unresolved; it must not be falsely matched as a CSP.
         df.loc[~df['csp_id'].str.match(r'^1A85\d{4}$',na=False),'csp_id']=''
-        invalid=~df['slab'].isin(DFS_RATES) | df['period'].isna()
+        # "No Slab" means the CSP earns no DFS incentive: kept as a row with expected incentive 0.
+        df['slab']=df['slab'].replace({'NO-SLAB':'NO SLAB','NOSLAB':'NO SLAB'})
+        invalid=(~df['slab'].isin(DFS_RATES) & df['slab'].ne('NO SLAB')) | df['period'].isna()
         if invalid.any():
             examples=df.loc[invalid,['csp_id','slab','period']].head(8).to_dict('records')
             raise HTTPException(400,f'DFS source has invalid CSP/slab/period rows: {examples}. Confirm CSP IDs, slab labels and month/year.')
         if df.loc[df['csp_id'].ne(''),'csp_id'].duplicated().any():
             dups=df.loc[df['csp_id'].ne('') & df['csp_id'].duplicated(keep=False),'csp_id'].unique().tolist()[:10]
             raise HTTPException(400,f'DFS source contains duplicate CSP IDs; resolve duplicate slab assignments before upload: {dups}')
-        df['expected_incentive']=df['slab'].map(DFS_RATES)
+        df['expected_incentive']=df['slab'].map({**DFS_RATES,'NO SLAB':0.0})
         df['transaction_type']='DFS PRIORITIES INCENTIVE'
         df['source_file']=file.filename
         out=df[['csp_id','csp_name','slab','expected_incentive','transaction_type','period','source_file']].copy()
-        out.to_csv(DFS_COUNTS,index=False)
+        _atomic_csv(out, DFS_COUNTS)
         periods=sorted(out['period'].unique().tolist())
         meta={'filename':file.filename,'sha256':sha,'sheet_name':chosen,'periods':periods,'rows':len(out),'mapped_columns':mapped,'rates':DFS_RATES,'parser_version':'dfs-incentive-v3-global-identity-safety-2026-10'}
         DFS_META.write_text(json.dumps(meta,indent=2),encoding='utf-8')
         clear_cache()
         return _response({'file_type':'dfs_incentive','filename':file.filename,'sheet_name':chosen,'saved':True,'validation':{'valid':True,'rows':len(out),'periods':periods,'mapped_columns':mapped,'slab_rates':DFS_RATES,'expected_total':round(float(out['expected_incentive'].sum()),2),'source_rows_without_official_csp_id':int(out['csp_id'].astype(str).str.strip().eq('').sum()),'identity_warning':'Rows without official CSP IDs require a separate approved CSP ID mapping; name fallback is allowed only when the name is globally unique in the full BC report.','parser_version':'dfs-incentive-v3-global-identity-safety-2026-10','rule_matrix':DFS_RULE_MATRIX,'note':'Monthly extra incentive rates are applied deterministically. Slab-4 is ₹2,200. Scheme targets and average-balance multipliers are preserved in the permanent rule matrix; slab eligibility is not inferred without current-period scheme counts.'}})
     except HTTPException: raise
-    except Exception as e: raise HTTPException(400,f'DFS incentive upload failed: {e}')
+    except Exception as e: log.exception('DFS incentive upload failed'); raise HTTPException(400,f'DFS incentive upload failed: {_user_message(e)}')
 
 @router.get('/dfs-incentive/rules')
 def dfs_incentive_rules():
@@ -1455,9 +1568,9 @@ async def matm_incentive(file: UploadFile = File(...), sheet_name: Optional[str]
             xl=excel_io.excel_file(content)
             names=[sheet_name] if sheet_name in xl.sheet_names else xl.sheet_names
             for nm in names:
-                raw0=excel_io.read_excel(content,sheet_name=nm,engine='openpyxl')
+                grid=excel_io.read_excel(content,sheet_name=nm,header=None,engine='openpyxl')     # read the sheet once
                 # Support title rows in original SBI exports: scan for the real CSP/count header.
-                raw0=_clean_supplement_columns(raw0)
+                raw0=_clean_supplement_columns(_frame_from_grid(grid,0) if len(grid) else pd.DataFrame())
                 def _is_matm_header(frame):
                     cols=list(frame.columns)
                     has_id=any(c in ('csp_id','csp_code','csp_code_new','csp','csp_id_code','csp_code_id','csp_id_no','csp_code_no') or c.startswith('csp_code_') for c in cols)
@@ -1478,7 +1591,7 @@ async def matm_incentive(file: UploadFile = File(...), sheet_name: Optional[str]
                     found_header=False
                     for hdr in range(0, 20):
                         try:
-                            test=_clean_supplement_columns(excel_io.read_excel(content,sheet_name=nm,header=hdr,engine='openpyxl'))
+                            test=_clean_supplement_columns(_frame_from_grid(grid,hdr))
                         except Exception:
                             continue
                         if _is_matm_header(test):
@@ -1533,7 +1646,11 @@ async def matm_incentive(file: UploadFile = File(...), sheet_name: Optional[str]
         # A populated TOTAL row is retained for validation unless the total is proven
         # to equal the valid CSP-detail sum later in the pipeline.
         if not out.empty:
-            summary_label = out['csp_id'].astype(str).str.strip().str.upper().isin({'TOTAL','GRAND TOTAL','SUBTOTAL','OVERALL TOTAL'})
+            _totals={'TOTAL','GRAND TOTAL','SUBTOTAL','OVERALL TOTAL'}
+            # The "Total" label may sit in the ID column or (as in the October file) in the name column with a blank ID.
+            summary_label = out['csp_id'].astype(str).str.strip().str.upper().isin(_totals) | (
+                out['csp_id'].isna() | out['csp_id'].astype(str).str.strip().str.casefold().isin({'','nan','none'})
+            ) & out['csp_name'].astype(str).str.strip().str.upper().isin(_totals)
             summary_without_count = summary_label & pd.to_numeric(out['matm_transaction_count'], errors='coerce').isna()
             out = out.loc[~summary_without_count].copy()
         # Second-stage guard at the normalized-record boundary. Some Excel readers
@@ -1557,7 +1674,12 @@ async def matm_incentive(file: UploadFile = File(...), sheet_name: Optional[str]
         out['period']=out['period'].astype(str).str.strip()
         out['csp_id']=_clean_csp_ids(out['csp_id'])
         out['csp_name']=out['csp_name'].fillna('').astype(str).str.strip()
-        out['matm_transaction_count']=pd.to_numeric(out['matm_transaction_count'],errors='coerce')
+        # A CSP listed with an EMPTY count cell had no m-ATM transactions that month: count 0.
+        # Text that is not a number is still rejected by the validation below.
+        _raw_count=out['matm_transaction_count']
+        _was_blank=_raw_count.isna() | _raw_count.astype(str).str.strip().str.casefold().isin({'','nan','none','null','<na>','nat','n/a'})
+        out['matm_transaction_count']=pd.to_numeric(_raw_count,errors='coerce')
+        out.loc[_was_blank & out['csp_id'].ne(''),'matm_transaction_count']=0
         # Final normalized-boundary cleanup. This intentionally happens after ID
         # normalization and numeric coercion so null-like IDs and NaN counts cannot
         # leak into validation from Excel's formatted trailing rows.
@@ -1578,14 +1700,14 @@ async def matm_incentive(file: UploadFile = File(...), sheet_name: Optional[str]
         out['expected_incentive']=(out['matm_transaction_count']*MATM_RATE).clip(upper=MATM_CAP)
         out['transaction_type']=MATM_TYPE; out['source_file']=file.filename
         out=out[['period','csp_id','csp_name','identity_status','matm_transaction_count','expected_incentive','transaction_type','source_file']]
-        out.to_csv(MATM_COUNTS,index=False)
+        _atomic_csv(out, MATM_COUNTS)
         periods=sorted(out.period.unique().tolist())
         MATM_META.write_text(json.dumps({'filename':file.filename,'sha256':sha,'sheet_name':','.join(chosen_names),'periods':periods,'rows':len(out),'mapped_columns':mapped_all,'rate_per_transaction':MATM_RATE,'monthly_cap':MATM_CAP,'rule_id':'SBI-CM060','parser_version':'matm-incentive-v2-normalized-blank-row-boundary'},indent=2),encoding='utf-8')
         save_source('matm_incentive',file.filename,','.join(chosen_names),len(out),min(periods)+'-01',max(periods)+'-01',extra={'periods':periods,'rule_id':'SBI-CM060'},sha256=sha)
         clear_cache()
         return _response({'file_type':'matm_incentive','filename':file.filename,'sheet_name':','.join(chosen_names),'saved':True,'validation':{'valid':True,'rows':len(out),'periods':periods,'mapped_columns':mapped_all,'rate_per_transaction':MATM_RATE,'monthly_cap':MATM_CAP,'expected_total':round(float(out.expected_incentive.sum()),2),'source_transaction_count':int(out.matm_transaction_count.sum()),'csp_month_controls':len(out),'unresolved_identity_rows':int(out['identity_status'].ne('OFFICIAL CSP ID').sum()),'unresolved_identity_examples':out.loc[out['identity_status'].ne('OFFICIAL CSP ID'),['csp_id','csp_name','matm_transaction_count']].head(10).to_dict('records'),'rule_id':'SBI-CM060','note':'Expected commission is independently calculated from uploaded CSP-wise m-ATM counts; BC Report is used only for actual payment. Rows without an official CSP ID remain explicitly unresolved and should be corrected before final settlement sign-off.'}})
     except HTTPException: raise
-    except Exception as e: raise HTTPException(400,f'm-ATM incentive upload failed: {e}')
+    except Exception as e: log.exception('m-ATM incentive upload failed'); raise HTTPException(400,f'm-ATM incentive upload failed: {_user_message(e)}')
 
 
 @router.get('/matm-incentive/reconciliation')
@@ -1759,7 +1881,8 @@ async def tab_incentive(file: UploadFile = File(...), sheet_name: Optional[str] 
             xl = excel_io.excel_file(content)
             names = [sheet_name] if sheet_name in xl.sheet_names else xl.sheet_names
             for nm in names:
-                candidate = excel_io.read_excel(content, sheet_name=nm, engine='openpyxl')
+                grid = excel_io.read_excel(content, sheet_name=nm, header=None, engine='openpyxl')     # read the sheet once
+                candidate = _frame_from_grid(grid, 0) if len(grid) else pd.DataFrame()
                 norm = {re.sub(r'[^a-z0-9]+','_',str(c).lower()).strip('_'): c for c in candidate.columns}
                 if any(k in norm for k in ['csp_id','csp_code','csp_code_new','csp_id_code','csp_code_id','csp']) and any(('tab' in k and ('financial' in k or 'transaction' in k or 'count' in k)) or ('financial_transaction' in k) for k in norm):
                     raw=candidate; chosen=nm; break
@@ -1767,7 +1890,7 @@ async def tab_incentive(file: UploadFile = File(...), sheet_name: Optional[str] 
                 # Scan a fixed header window: candidate was initially read with the default header, so its
                 # dataframe length may be much smaller than the real worksheet row count.
                 for hdr in range(0, min(20, max(len(candidate)+5, 20))):
-                    try: test=excel_io.read_excel(content,sheet_name=nm,header=hdr,engine='openpyxl')
+                    try: test=_frame_from_grid(grid,hdr)
                     except Exception: continue
                     keys=[re.sub(r'[^a-z0-9]+',' ',str(c).lower()).strip() for c in test.columns]
                     if any(('csp code' in k or 'csp id' in k or k in ('csp','csp code new','csp id code','csp code id')) for k in keys) and any(('tab' in k and ('financial' in k or 'transaction' in k or 'count' in k)) or ('financial transaction' in k) or ('transaction count' in k) for k in keys):
@@ -1821,7 +1944,7 @@ async def tab_incentive(file: UploadFile = File(...), sheet_name: Optional[str] 
         valid_detail = df['period'].notna() & df['csp_id'].str.match(r'^1A85\d{4}$',na=False) & df['tab_financial_transactions'].notna()
         detail_total = float(df.loc[valid_detail,'tab_financial_transactions'].sum())
         is_total_label = df['csp_id'].astype(str).str.strip().str.upper().isin({'TOTAL','GRAND TOTAL','SUBTOTAL','OVERALL TOTAL'})
-        summary_footer = df['tab_financial_transactions'].notna() & df['tab_financial_transactions'].eq(detail_total) & (detail_total > 0) & ((df['period'].isna() & df['csp_id'].eq('')) | (is_total_label & ~df['csp_id'].str.match(r'^1A85\\d{4}$',na=False)))
+        summary_footer = df['tab_financial_transactions'].notna() & df['tab_financial_transactions'].eq(detail_total) & (detail_total > 0) & ((df['period'].isna() & df['csp_id'].eq('')) | (is_total_label & ~df['csp_id'].str.match(r'^1A85\d{4}$',na=False)))
         if summary_footer.any():
             df = df.loc[~summary_footer].copy()
         invalid=df['period'].isna() | ~df['csp_id'].str.match(r'^1A85\d{4}$',na=False) | df['tab_financial_transactions'].isna() | (df['tab_financial_transactions']<0) | (df['tab_financial_transactions']%1!=0)
@@ -1832,13 +1955,13 @@ async def tab_incentive(file: UploadFile = File(...), sheet_name: Optional[str] 
         df['expected_incentive']=(df['tab_financial_transactions']*TAB_RATE).clip(upper=df['monthly_cap'])
         df['transaction_type']=TAB_TYPE; df['source_file']=file.filename
         out=df[['period','csp_id','csp_name','tab_financial_transactions','expected_incentive','monthly_cap','transaction_type','source_file']]
-        out.to_csv(TAB_COUNTS,index=False)
+        _atomic_csv(out, TAB_COUNTS)
         periods=sorted(out.period.unique().tolist())
         TAB_META.write_text(json.dumps({'filename':file.filename,'sha256':sha,'sheet_name':chosen,'periods':periods,'rows':len(out),'mapped_columns':mapped,'rate_per_transaction':TAB_RATE,'monthly_cap':TAB_CAP,'m_atm_excluded':True,'rule_id':'SBI-TAB-INCENTIVE-001','parser_version':'tab-incentive-v3-period-agnostic-header-normalization'},indent=2),encoding='utf-8')
         clear_cache()
         return _response({'file_type':'tab_incentive','filename':file.filename,'sheet_name':chosen,'saved':True,'validation':{'valid':True,'rows':len(out),'periods':periods,'mapped_columns':mapped,'rate_per_eligible_transaction':TAB_RATE,'monthly_cap':TAB_CAP,'source_monthly_cap_rows_ignored':tab_cap_overrides,'warnings':([f'{tab_cap_overrides} row(s) carried a monthly cap different from the SBI rule; the SBI cap of Rs {TAB_CAP:,.0f} was applied.'] if tab_cap_overrides else []),'expected_total':round(float(out.expected_incentive.sum()),2),'csp_month_controls':len(out),'m_atm_excluded':True,'rule_id':'SBI-TAB-INCENTIVE-001','note':'Permanent rule: ₹5 per eligible TAB financial transaction excluding m-ATM, capped at ₹1,000 per CSP per month.'}})
     except HTTPException: raise
-    except Exception as e: raise HTTPException(400,f'TAB incentive upload failed: {e}')
+    except Exception as e: log.exception('TAB incentive upload failed'); raise HTTPException(400,f'TAB incentive upload failed: {_user_message(e)}')
 
 @router.get('/tab-incentive/reconciliation')
 def tab_incentive_reconciliation():
@@ -1865,19 +1988,30 @@ def tab_incentive_reconciliation():
     if bc[amount].isna().any(): return {'available':False,'status':'BC_AMOUNT_INVALID','message':'TAB incentive BC rows contain missing/invalid actual commission values.','rows':[]}
     if period_col is not None:
         actual=bc.groupby([period_col,'csp_id'],as_index=False)[amount].sum().rename(columns={period_col:'period',amount:'actual_commission'})
-        out=src.merge(actual,on=['period','csp_id'],how='left')
+        out=src.merge(actual,on=['period','csp_id'],how='outer',indicator=True)
     else:
         if len(source_periods)>1:
             return {'available':False,'status':'PERIOD_EVIDENCE_REQUIRED','message':'Multi-month source requires period-specific actual commission evidence.','rows':[]}
         actual=bc.groupby('csp_id',as_index=False)[amount].sum().rename(columns={amount:'actual_commission'})
-        out=src.merge(actual,on='csp_id',how='left')
+        out=src.merge(actual,on='csp_id',how='outer',indicator=True)
+        if source_periods:
+            out['period']=out['period'].fillna(source_periods[0])
+    # A CSP paid a TAB incentive by the bank but absent from the uploaded source is kept and flagged (like m-ATM), never dropped.
+    bc_only=out['_merge'].eq('right_only')
+    out['csp_name']=out['csp_name'].fillna('') if 'csp_name' in out.columns else ''
+    for _c in ('tab_financial_transactions','expected_incentive'):
+        out[_c]=pd.to_numeric(out[_c],errors='coerce').fillna(0)
+    if 'monthly_cap' in out.columns: out['monthly_cap']=out['monthly_cap'].fillna(TAB_CAP)
+    if 'transaction_type' in out.columns: out['transaction_type']=out['transaction_type'].fillna(TAB_TYPE)
     out['actual_commission']=out.actual_commission.fillna(0.0)
     out['difference_bank_minus_expected']=out.actual_commission-out.expected_incentive
     out['status']=out.apply(lambda r:'Matched' if abs(float(r.actual_commission)-float(r.expected_incentive))<0.011 else ('Short Paid' if r.actual_commission<r.expected_incentive else 'Excess Paid'),axis=1)
+    out.loc[bc_only,'status']='BC ONLY'
+    out=out.drop(columns=['_merge'])
     out['variance']=out.difference_bank_minus_expected
     total_expected=float(out.expected_incentive.sum()); total_actual=float(out.actual_commission.sum()); matched=int((out.status=='Matched').sum())
     periods=sorted(out.period.dropna().astype(str).unique().tolist())
-    return _response({'available':True,'status':'READY','rule_id':'SBI-TAB-INCENTIVE-001','rule':{'rate_per_transaction':TAB_RATE,'monthly_cap':TAB_CAP,'m_atm_excluded':True},'periods':periods,'summary':{'control_groups':len(out),'matched':matched,'short_paid':int((out.status=='Short Paid').sum()),'excess_paid':int((out.status=='Excess Paid').sum()),'expected_total':round(total_expected,2),'actual_total':round(total_actual,2),'variance_actual_minus_expected':round(total_actual-total_expected,2),'match_rate':round(matched/len(out)*100,2) if len(out) else None},'rows':out.to_dict('records'),'note':'Missing actual TAB incentive rows are treated as zero paid for this uploaded CSP/month control; verify the BC report period and transaction-type label before treating this as final settlement.'})
+    return _response({'available':True,'status':'READY','rule_id':'SBI-TAB-INCENTIVE-001','rule':{'rate_per_transaction':TAB_RATE,'monthly_cap':TAB_CAP,'m_atm_excluded':True},'periods':periods,'summary':{'control_groups':len(out),'matched':matched,'short_paid':int((out.status=='Short Paid').sum()),'excess_paid':int((out.status=='Excess Paid').sum()),'bc_only':int((out.status=='BC ONLY').sum()),'expected_total':round(total_expected,2),'actual_total':round(total_actual,2),'variance_actual_minus_expected':round(total_actual-total_expected,2),'match_rate':round(matched/len(out)*100,2) if len(out) else None},'rows':out.to_dict('records'),'note':'Missing actual TAB incentive rows are treated as zero paid for this uploaded CSP/month control; verify the BC report period and transaction-type label before treating this as final settlement.'})
 
 
 # SBI Loan Lead Generation commission rule. Commission is calculated on sanction limit;
@@ -1908,20 +2042,46 @@ async def loan_lead_generation(file: UploadFile = File(...), sheet_name: Optiona
             xl=excel_io.excel_file(content)
             names=[sheet_name] if sheet_name in xl.sheet_names else xl.sheet_names
             for nm in names:
+                grid=excel_io.read_excel(content,sheet_name=nm,header=None,engine='openpyxl')     # read the sheet once
                 for hdr in range(0, min(15, 15)):
-                    try: test=excel_io.read_excel(content,sheet_name=nm,header=hdr,engine='openpyxl')
+                    try: test=_frame_from_grid(grid,hdr)
                     except Exception: continue
                     test=_clean_supplement_columns(test)
                     cols=set(test.columns)
                     if (('lead_id' in cols or 'leadid' in cols) and ('loan_type' in cols or 'loan_product' in cols) and ('csp_code' in cols or 'csp_id' in cols)):
                         frames=[test]; chosen=nm; header_row=hdr; break
+                    # Count-only monthly sheet: one row per CSP with "MTD Loan Lead Count <month>" (no lead-level rows).
+                    if ('csp_code' in cols or 'csp_id' in cols) and any(str(c).startswith('mtd_loan_lead_count') for c in cols):
+                        frames=[test]; chosen=nm; header_row=hdr; break
                 if frames: break
-            if not frames: raise HTTPException(400,'Loan Lead workbook requires Lead ID, Loan type/product, Lead date, Status and CSP code columns.')
+            if not frames: raise HTTPException(400,'Loan Lead workbook requires Lead ID, Loan type/product, Lead date, Status and CSP code columns (or a per-CSP "MTD Loan Lead Count" sheet).')
             raw=frames[0]
         else:
             raw=pd.read_csv(BytesIO(content),low_memory=False); raw=_clean_supplement_columns(raw)
             chosen=None; header_row=0
         raw=_clean_supplement_columns(raw)
+        # Count-only sheet (per-CSP "MTD Loan Lead Count"): turn each counted lead into one clearly marked
+        # placeholder row. There is no Lead ID, date or status, so nothing is sanctioned and no commission is
+        # calculated for these rows (they stay SANCTION_EVIDENCE_REQUIRED / LOAN_PRODUCT_MAPPING_REQUIRED).
+        count_only_period=None
+        _cnt_col=next((c for c in raw.columns if str(c).startswith('mtd_loan_lead_count')),None)
+        if _cnt_col and not ('lead_id' in raw.columns or 'leadid' in raw.columns):
+            _type_col=next((c for c in raw.columns if str(c).startswith('mtd_loan_type')),None)
+            _csp_col='csp_code' if 'csp_code' in raw.columns else 'csp_id'
+            count_only_period=_month_from_text(file.filename) or _month_from_text(_cnt_col) or _active_single_month_period()
+            if not count_only_period: raise HTTPException(400,'The month of this loan-lead count sheet is unclear. Put the month and year in the file name (for example "Oct 26") and upload again.')
+            _rows=[]
+            for _, _r in raw.iterrows():
+                _csp=_clean_csp_ids(pd.Series([_r[_csp_col]])).iloc[0]
+                _n=pd.to_numeric(_r[_cnt_col],errors='coerce')
+                if not _csp or _csp in ('TOTAL','GRAND TOTAL') or pd.isna(_n) or _n<=0: continue
+                _n=int(_n)
+                _types=[t.strip() for t in str(_r[_type_col] if _type_col and pd.notna(_r[_type_col]) else '').split(',') if t.strip()]
+                _assigned=_types if len(_types)==_n else (_types*_n if len(_types)==1 else [', '.join(_types) or 'NOT PROVIDED']*_n)
+                for _k in range(_n):
+                    _rows.append({'lead_id':f'COUNT-ONLY-{_csp}-{_k+1}','loan_type':_assigned[_k],'status':'Count only (status not provided)','csp_code':_csp,'csp_name':_r['csp_name'] if 'csp_name' in raw.columns else ''})
+            if not _rows: raise HTTPException(400,'This loan-lead count sheet has no CSP with a lead count above zero.')
+            raw=pd.DataFrame(_rows)
         # Original monthly exports can use a period-bearing singular header such as
         # `TAB Transaction Sep 26`; map it deterministically instead of requiring
         # the exact standardized `TAB financial transactions` label.
@@ -1959,7 +2119,8 @@ async def loan_lead_generation(file: UploadFile = File(...), sheet_name: Optiona
             df['lead_date']=pd.to_datetime(df['lead_date'],errors='coerce',dayfirst=True)
             df['period']=df['lead_date'].dt.strftime('%Y-%m')
         else:
-            df['period']=None
+            df['lead_date']=pd.NaT
+            df['period']=count_only_period
         # Always use numeric dtypes for optional numeric columns. An all-missing
         # object Series (pd.NA) raises TypeError on comparisons such as < 0.
         if 'sanction_limit' in df:
@@ -1979,7 +2140,9 @@ async def loan_lead_generation(file: UploadFile = File(...), sheet_name: Optiona
         if df['period'].isna().any(): raise HTTPException(400,'Some lead dates are missing or invalid. Correct the source dates before uploading.')
         if (df['sanction_limit'].dropna()<0).any(): raise HTTPException(400,'Sanction limit cannot be negative.')
         df['rate']=df['loan_product'].map({'HOME LOAN':.005,'VEHICLE LOAN':.005,'MUDRA LOAN':.0025,'PERSONAL LOAN':.001,'P-SEGMENT GOLD LOAN':.001,'AGRI GOLD LOAN':.001})
-        df['sanction_evidence']=df['status'].str.contains(r'sanction',case=False,na=False)
+        from app.services.loan_lead_reconciliation import sanctioned_status_mask
+        # Exact allow-list of sanctioned/disbursed statuses with a negation guard; 'Not Sanctioned' / 'Sanction Rejected' / 'Sanction Pending' do not count.
+        df['sanction_evidence']=sanctioned_status_mask(df['status'])
         calc_ok=df['sanction_evidence'] & df['sanction_limit'].notna() & df['loan_product'].notna() & df['rate'].notna()
         df['expected_base_commission']=pd.Series(float('nan'), index=df.index, dtype='float64')
         df.loc[calc_ok,'expected_base_commission']=(df.loc[calc_ok,'sanction_limit']*df.loc[calc_ok,'rate']).round(2)
@@ -1995,15 +2158,15 @@ async def loan_lead_generation(file: UploadFile = File(...), sheet_name: Optiona
         df['source_file']=file.filename
         out=df[['period','lead_id','lead_date','csp_id','csp_name','loan_type_raw','loan_product','status','sanction_limit','rule_rate','expected_base_commission','gst_rate','gst_amount','calculation_status','source_file']].copy()
         out['lead_date']=pd.to_datetime(out['lead_date'],errors='coerce').dt.strftime('%Y-%m-%d')
-        out.to_csv(LOAN_LEADS_PATH,index=False)
+        _atomic_csv(out, LOAN_LEADS_PATH)
         periods=sorted(out.period.dropna().unique().tolist())
         summary={'rows':len(out),'periods':periods,'unique_csp_count':int(out.csp_id.nunique()),'unique_lead_count':int(out.lead_id.nunique()),'product_counts':{('UNMAPPED' if pd.isna(k) else str(k)):int(v) for k,v in out.groupby('loan_product',dropna=False).size().items()},'sanction_limit_rows':int(out.sanction_limit.notna().sum()),'base_calculated_rows':int(out.expected_base_commission.notna().sum()),'unresolved_sanction_limit_rows':int(out.sanction_limit.isna().sum()),'sanction_evidence_missing_rows':int((~df['sanction_evidence']).sum()),'unmapped_product_rows':int((out.calculation_status=='LOAN_PRODUCT_MAPPING_REQUIRED').sum()),'expected_base_commission_total':None if out.expected_base_commission.notna().sum()==0 else round(float(pd.to_numeric(out.expected_base_commission,errors='coerce').sum()),2),'gst_rate_source':'Only calculated when explicit GST rate is supplied in uploaded file; screenshot rule does not specify GST percentage.'}
         LOAN_LEADS_META.write_text(json.dumps({'filename':file.filename,'sha256':sha,'sheet_name':chosen,'header_row_zero_based':header_row,'periods':periods,'rows':len(out),'mapped_columns':mapped,'summary':summary,'rule_id':'SBI-LOAN-LEAD-GENERATION-001','parser_version':'loan-lead-v1-sanction-limit-only'},indent=2,default=str),encoding='utf-8')
-        meta=load_metadata(); meta['loan_lead_generation']={'filename':file.filename,'sha256':sha,'periods':periods,'rows':len(out),'uploaded_at':__import__('datetime').datetime.now().isoformat()}; from app.services.upload_metadata import _write; _write(meta)
+        set_metadata_key('loan_lead_generation',{'filename':file.filename,'sha256':sha,'periods':periods,'rows':len(out),'uploaded_at':datetime.now(timezone.utc).isoformat()})
         clear_cache()
         return _response({'file_type':'loan_lead_generation','filename':file.filename,'sheet_name':chosen,'saved':True,'validation':{'valid':True,**summary,'mapped_columns':mapped,'rule_id':'SBI-LOAN-LEAD-GENERATION-001','note':'Expected commission is calculated only when sanction limit and sanction evidence are present. GST is not guessed.'}})
     except HTTPException: raise
-    except Exception as e: raise HTTPException(400,f'Loan Lead Generation upload failed: {e}')
+    except Exception as e: log.exception('Loan Lead Generation upload failed'); raise HTTPException(400,f'Loan Lead Generation upload failed: {_user_message(e)}')
 
 @router.get('/loan-lead-generation/reconciliation')
 def loan_lead_generation_reconciliation():

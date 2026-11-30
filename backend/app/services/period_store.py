@@ -14,8 +14,11 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import shutil
+import threading
 import time
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -24,10 +27,15 @@ from sqlalchemy import delete, insert, select
 from app import crypto_store, database
 from app.db_schema import period_workspaces
 
+logger = logging.getLogger(__name__)
+WORKSPACE_LOCK = threading.RLock()      # serialises save/restore of the source workspace
 DATA = Path(__file__).resolve().parents[1] / "data"
 SOURCE_DIRS = ("transactions", "commissions", "supplemental", "csp_geography", "rural_csp")
 META_FILE = "upload_metadata.json"
 PERMANENT_META_KEYS = ("rate_master", "expected_commission_rule")
+
+
+GENERATED_FILES = {"processing_snapshot.json"}      # derived output, rebuilt after restore; never part of a month bundle
 
 
 def _source_files():
@@ -35,11 +43,21 @@ def _source_files():
         folder = DATA / sub
         if folder.exists():
             for path in sorted(folder.iterdir()):
-                if path.is_file() and path.suffix.lower() in {".csv", ".json"}:
+                if path.is_file() and path.suffix.lower() in {".csv", ".json"} and path.name not in GENERATED_FILES:
                     yield path
 
 
+def workspace_has_core_sources() -> bool:
+    files = list(_source_files())
+    return any(p.parent.name == "transactions" for p in files) and any(p.parent.name == "commissions" for p in files)
+
+
 def save_period(period_key: str, period_label: str | None = None, saved_by: str | None = None) -> dict:
+    with WORKSPACE_LOCK:
+        return _save_period_locked(period_key, period_label, saved_by)
+
+
+def _save_period_locked(period_key: str, period_label: str | None = None, saved_by: str | None = None) -> dict:
     files = list(_source_files())
     if not any(p.parent.name == "transactions" for p in files) or not any(p.parent.name == "commissions" for p in files):
         raise ValueError("The transaction and BC commission sources must be present to save a month.")
@@ -106,6 +124,11 @@ def save_period_if_changed(period_key: str, period_label: str | None = None, sav
 
     Called after uploads, so a month whose files are uploaded but not yet reconciled still survives a restart.
     """
+    with WORKSPACE_LOCK:
+        return _save_if_changed_locked(period_key, period_label, saved_by)
+
+
+def _save_if_changed_locked(period_key, period_label, saved_by):
     files = list(_source_files())
     if not any(p.parent.name == "transactions" for p in files) or not any(p.parent.name == "commissions" for p in files):
         return {"saved": False, "reason": "transaction and BC commission sources are not both present"}
@@ -117,11 +140,28 @@ def save_period_if_changed(period_key: str, period_label: str | None = None, sav
         stored = {f["file"]: f.get("sha256") for f in manifest.get("files", []) if f.get("sha256")}
         if stored == current:
             return {"saved": False, "reason": "unchanged"}
-    save_period(period_key, period_label, saved_by)
+    _save_period_locked(period_key, period_label, saved_by)
     return {"saved": True, "period_key": period_key, "files": len(current)}
 
 
+def _safe_member(name: str) -> bool:
+    """Accept only `<source dir>/<file>.csv|json` (or the metadata file); no traversal, drive letters or backslashes."""
+    if name == META_FILE:
+        return True
+    if not name or "\\" in name or ":" in name or name.startswith("/") or "\x00" in name:
+        return False
+    parts = name.split("/")
+    if len(parts) != 2 or parts[0] not in SOURCE_DIRS or parts[1] in ("", ".", ".."):
+        return False
+    return parts[1].lower().endswith((".csv", ".json"))
+
+
 def restore_period(period_key: str) -> dict:
+    with WORKSPACE_LOCK:
+        return _restore_period_locked(period_key)
+
+
+def _restore_period_locked(period_key: str) -> dict:
     with database.get_engine().connect() as conn:
         row = conn.execute(select(period_workspaces).where(period_workspaces.c.period_key == period_key)).mappings().first()
     if not row:
@@ -132,12 +172,31 @@ def restore_period(period_key: str) -> dict:
         raise ValueError(f"The saved month could not be decrypted ({exc}). Check that EKO_ENCRYPTION_KEY / local_secrets.json is the one used when it was saved.")
     if hashlib.sha256(blob).hexdigest() != row["archive_sha256"]:
         raise ValueError("The saved month in the database is damaged (checksum mismatch); it was not restored.")
-    with zipfile.ZipFile(io.BytesIO(blob)) as zf:
-        names = zf.namelist()
-        bad = [n for n in names if n != META_FILE and (n.startswith("/") or ".." in n.split("/") or n.split("/")[0] not in SOURCE_DIRS)]
-        if bad:
-            raise ValueError(f"Unexpected paths in saved month: {bad[:3]}")
-        # Replace the whole current source workspace so nothing from another month is mixed in.
+    DATA.mkdir(parents=True, exist_ok=True)
+    staging = DATA / f".restore_{uuid.uuid4().hex}"
+    try:
+        staging.mkdir()
+        staging_root = staging.resolve()
+        restored_meta = None
+        names = []
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            members = zf.namelist()
+            bad = [n for n in members if not n.endswith("/") and not _safe_member(n)]
+            if bad:
+                raise ValueError(f"Unexpected paths in saved month: {bad[:3]}")
+            for name in members:
+                if name.endswith("/"):
+                    continue
+                if name == META_FILE:
+                    restored_meta = json.loads(zf.read(name))
+                    continue
+                target = (staging / name).resolve()
+                if not target.is_relative_to(staging_root):
+                    raise ValueError(f"Unexpected paths in saved month: {[name]}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(zf.read(name))
+                names.append(name)
+        # Everything validated and extracted: now swap the live workspace.
         for sub in SOURCE_DIRS:
             folder = DATA / sub
             if folder.exists():
@@ -146,23 +205,42 @@ def restore_period(period_key: str) -> dict:
                         path.unlink()
             folder.mkdir(parents=True, exist_ok=True)
         for name in names:
-            if name == META_FILE:
-                continue
             target = DATA / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(zf.read(name))
-        if META_FILE in names:
-            restored = json.loads(zf.read(META_FILE))
+            (staging / name).replace(target)
+        if restored_meta is not None:
             current_path = DATA / META_FILE
             current = json.loads(current_path.read_text(encoding="utf-8")) if current_path.exists() else {}
             for key in PERMANENT_META_KEYS:  # keep today's approved SBI rules
-                restored[key] = current.get(key, restored.get(key))
-            current_path.write_text(json.dumps(restored, indent=2), encoding="utf-8")
+                restored_meta[key] = current.get(key, restored_meta.get(key))
+            tmp_meta = current_path.with_name(f"{current_path.name}.{uuid.uuid4().hex}.tmp")
+            tmp_meta.write_text(json.dumps(restored_meta, indent=2), encoding="utf-8")
+            tmp_meta.replace(current_path)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    try:
+        from app.services.reconciliation_cache import clear_audit_artifacts
+    except Exception:
+        clear_audit_artifacts = None
     for name in ("reconciliation_cache.csv", "reconciliation_cache_meta.json"):
         (DATA / name).unlink(missing_ok=True)
-    processing = DATA / "processing" / "processing_snapshot.json"
-    processing.unlink(missing_ok=True)
-    return {"period_key": period_key, "period_label": row["period_label"], "files_restored": len([n for n in names if n != META_FILE])}
+    for name in ("latest_condition_audit.csv", "latest_condition_summary.json"):
+        (DATA / "audit" / name).unlink(missing_ok=True)
+    # The processing snapshot lives under transactions/ (the old path here never matched).
+    (DATA / "transactions" / "processing_snapshot.json").unlink(missing_ok=True)
+    _rebuild_processing_snapshot()
+    return {"period_key": period_key, "period_label": row["period_label"], "files_restored": len(names)}
 
 
-__all__ = ["save_period", "save_period_if_changed", "saved_periods", "restore_period", "shutil"]
+def _rebuild_processing_snapshot() -> None:
+    """Rebuild the UI processing snapshot from the restored transactions (only for the live workspace)."""
+    try:
+        from app.services import processing_snapshot as ps
+        if DATA.resolve() != (ps.BASE_DIR / "data").resolve():
+            return
+        ps.rebuild_snapshot()
+    except Exception:
+        logger.exception("Could not rebuild processing snapshot after restore")
+
+
+__all__ = ["save_period", "save_period_if_changed", "saved_periods", "restore_period", "workspace_has_core_sources", "WORKSPACE_LOCK", "shutil"]

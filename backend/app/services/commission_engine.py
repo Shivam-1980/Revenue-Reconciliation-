@@ -25,7 +25,10 @@ _last = {}
 
 def _hash_frame(frame):
     h = pd.util.hash_pandas_object(frame, index=True).to_numpy()
-    return int(h.sum(dtype=np.uint64)), int(np.bitwise_xor.reduce(h)), len(h)
+    # Position-weighted term makes the fingerprint row-order sensitive.
+    with np.errstate(over='ignore'):
+        weighted = int((h * (np.arange(len(h), dtype=np.uint64) + np.uint64(1))).sum(dtype=np.uint64))
+    return int(h.sum(dtype=np.uint64)), int(np.bitwise_xor.reduce(h)), len(h), weighted
 
 
 def _fingerprint(df, rules):

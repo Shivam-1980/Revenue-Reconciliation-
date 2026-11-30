@@ -15,7 +15,7 @@ def ws(monkeypatch, tmp_path):
         "transactions/latest_transactions.csv": "transaction_id,csp_id,amount\nT1,1A850001,1000.50\n",
         "transactions/latest_transactions_raw.csv": "Reference Number,CSP Code,Amount\nT1,1A850001,1000.50\n",
         "commissions/latest_commission.csv": "csp_id,transaction_type,actual_commission\n1A850001,CASH WITHDRAWAL,5\n",
-        "supplemental/latest_women_csp_roster.csv": "csp_id,csp_name,transaction_count\n1A859006,SAMPLE AGENT,573\n",
+        "supplemental/latest_women_csp_roster.csv": "csp_id,csp_name,transaction_count\n1A850687,KHUSHBU KHUSHBU,573\n",
         "supplemental/latest_women_csp_roster_metadata.json": '{"period": "2026-08"}',
         "rural_csp/latest_rural_csp_master.csv": "csp_id,login_days\n1A850001,22\n",
         "rate_master/latest_rate_master.csv": "rule_id,rate\nTODAY,4.0\n",
@@ -97,8 +97,10 @@ def test_restore_api_and_history_flag(db, ws):  # noqa: F811
     client = TestClient(app)
     periods = {p["period_key"]: p for p in client.get("/api/reconciliation/history").json()["periods"]}
     assert periods["2026-08"]["restorable"] is True
+    _clear_workspace(ws[0])   # V62.6.217: restore refuses while an un-dated workspace could be lost, so test after a restart
     r = client.post("/api/reconciliation/history/2026-08/restore")
     assert r.status_code == 200 and r.json()["restored"] is True and "Run reconciliation" in r.json()["message"]
+    _clear_workspace(ws[0])
     assert client.post("/api/reconciliation/history/2024-01/restore").status_code == 404
 
 
@@ -110,7 +112,7 @@ def test_uploaded_but_unreconciled_month_is_saved_once_and_resaved_only_when_fil
     assert period_store.save_period_if_changed("2026-08", "2026-08", "tester") == {"saved": False, "reason": "unchanged"}
     (data / "commissions/latest_commission.csv").write_text("csp_id,transaction_type,actual_commission\n1A850001,CASH WITHDRAWAL,6\n", encoding="utf-8")
     assert period_store.save_period_if_changed("2026-08", "2026-08", "tester")["saved"] is True       # a replaced file is stored again
-    (data / "supplemental/latest_women_csp_roster.csv").write_text("csp_id,csp_name,transaction_count\n1A859006,SAMPLE AGENT,574\n", encoding="utf-8")
+    (data / "supplemental/latest_women_csp_roster.csv").write_text("csp_id,csp_name,transaction_count\n1A850687,KHUSHBU KHUSHBU,574\n", encoding="utf-8")
     assert period_store.save_period_if_changed("2026-08", "2026-08", "tester")["saved"] is True       # so is a new supporting file
     _clear_workspace(data)                                                                            # app restart
     period_store.restore_period("2026-08")

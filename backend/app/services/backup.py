@@ -43,6 +43,52 @@ def backup_dir() -> Path:
     return path
 
 
+_tmp_ready: set = set()
+
+
+def _tmp_dir() -> Path:
+    """Folder for the short-lived plaintext zip. It is inside the (access-restricted) data folder, never the shared system temp
+    folder and never the backup folder (which may be a synced OneDrive folder)."""
+    base = Path(os.getenv("EKO_BACKUP_TMP", "").strip() or str(BACKEND / "data" / ".backup_tmp"))
+    base.mkdir(parents=True, exist_ok=True)
+    key = str(base)
+    if key not in _tmp_ready:
+        _tmp_ready.add(key)
+        try:
+            from app.secret_store import restrict_to_current_user
+            restrict_to_current_user(base)
+        except Exception:
+            pass
+        cutoff = time.time() - 3600       # plaintext leftovers of a crashed run
+        for old in base.glob("eko_plain_*"):
+            try:
+                if old.stat().st_mtime < cutoff:
+                    old.unlink()
+            except OSError:
+                pass
+    return base
+
+
+def _new_plain_file() -> str:
+    fd, name = tempfile.mkstemp(prefix="eko_plain_", suffix=".zip", dir=str(_tmp_dir()))
+    os.close(fd)
+    return name
+
+
+def _resolve_backup_path(path) -> Path:
+    """An absolute path is used as given (operator/CLI). A relative one must be a plain file name inside the backup folder."""
+    p = Path(path)
+    if p.is_absolute():
+        return p
+    if ".." in p.parts or len(p.parts) != 1 or p.name in ("", "."):
+        raise ValueError("Backup name must be a plain file name inside the backup folder (no folders or '..').")
+    folder = backup_dir().resolve()
+    resolved = (folder / p.name).resolve()
+    if resolved.parent != folder:
+        raise ValueError("Backup name must be inside the backup folder.")
+    return resolved
+
+
 def keep_count() -> int:
     return max(1, int(os.getenv("EKO_BACKUP_KEEP", "14")))
 
@@ -70,8 +116,12 @@ def create_backup(label: str = "manual") -> dict:
         started = time.time()
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         final = backup_dir() / f"eko_backup_{stamp}.ekobak"
+        n_try = 1
+        while final.exists():                 # never overwrite a backup made in the same second (e.g. the one being restored)
+            n_try += 1
+            final = backup_dir() / f"eko_backup_{stamp}_{n_try:02d}.ekobak"
         counts = {}
-        fd, tmp_zip = tempfile.mkstemp(suffix=".zip"); os.close(fd)
+        tmp_zip = _new_plain_file()
         try:
             with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as zf:
                 for table in metadata.sorted_tables:
@@ -119,13 +169,14 @@ def list_backups() -> list[dict]:
 
 
 def _open_plain(path: Path) -> zipfile.ZipFile:
-    fd, tmp = tempfile.mkstemp(suffix=".zip"); os.close(fd)
+    tmp = _new_plain_file()
     try:
         with open(path, "rb") as src, open(tmp, "wb") as dst:
             crypto_store.decrypt_stream(src, dst)
         zf = zipfile.ZipFile(tmp)
     except BaseException:
-        os.unlink(tmp)
+        try: os.unlink(tmp)
+        except OSError: pass
         raise
     zf._eko_tmp = tmp  # type: ignore[attr-defined]
     return zf
@@ -139,33 +190,43 @@ def _close_plain(zf: zipfile.ZipFile):
         except OSError: pass
 
 
+def _verify_zip(zf: zipfile.ZipFile) -> dict:
+    manifest = json.loads(zf.read("manifest.json"))
+    problems = []
+    members = set(zf.namelist())
+    for table in metadata.sorted_tables:       # every table the program knows must be present BEFORE anything is wiped
+        if table.name not in manifest["tables"] or f"tables/{table.name}.jsonl" not in members:
+            problems.append(f"{table.name}: missing from the backup")
+    for name, expected in manifest["tables"].items():
+        if f"tables/{name}.jsonl" not in members:
+            problems.append(f"{name}: data file missing")
+            continue
+        with zf.open(f"tables/{name}.jsonl") as f:
+            actual = sum(1 for line in f if line.strip())
+        if actual != expected:
+            problems.append(f"{name}: manifest {expected}, file {actual}")
+    return {"ok": not problems, "problems": problems, "created_utc": manifest["created_utc"], "engine": manifest["engine"],
+            "rows": sum(manifest["tables"].values()), "tables": manifest["tables"]}
+
+
 def verify_backup(path: str | Path) -> dict:
-    path = Path(path)
-    if not path.is_absolute() and not path.exists():
-        path = backup_dir() / path
+    path = _resolve_backup_path(path)
     zf = _open_plain(path)
     try:
-        manifest = json.loads(zf.read("manifest.json"))
-        problems = []
-        for name, expected in manifest["tables"].items():
-            with zf.open(f"tables/{name}.jsonl") as f:
-                actual = sum(1 for line in f if line.strip())
-            if actual != expected:
-                problems.append(f"{name}: manifest {expected}, file {actual}")
-        return {"ok": not problems, "problems": problems, "created_utc": manifest["created_utc"], "engine": manifest["engine"],
-                "rows": sum(manifest["tables"].values()), "tables": manifest["tables"]}
+        return _verify_zip(zf)
     finally:
         _close_plain(zf)
 
 
 def restore_backup(path: str | Path, force: bool = False) -> dict:
-    """Load a backup into the current database. Refuses a database that already has accounts unless ``force``."""
-    path = Path(path)
-    if not path.is_absolute() and not path.exists():
-        path = backup_dir() / path
-    check = verify_backup(path)
-    if not check["ok"]:
-        raise ValueError(f"The backup is damaged and was not restored: {check['problems'][:3]}")
+    """Load a backup into the current database. Refuses a database that already has accounts unless ``force``.
+
+    Safety: the backup is fully checked (every table present, row counts match) before anything is deleted; an automatic
+    "pre-restore" backup of the current database is taken first; the delete + load runs in ONE transaction (all or nothing);
+    afterwards every session is revoked and the current deactivations (users, API keys) are re-applied so a restore can
+    never bring back an account or key that had been switched off.
+    """
+    path = _resolve_backup_path(path)
     database.init_schema()
     engine = database.get_engine()
     users = metadata.tables["users"]
@@ -176,11 +237,20 @@ def restore_backup(path: str | Path, force: bool = False) -> dict:
     zf = _open_plain(path)
     loaded = {}
     try:
+        check = _verify_zip(zf)
+        if not check["ok"]:
+            raise ValueError(f"The backup is damaged and was not restored: {check['problems'][:3]}")
         manifest = json.loads(zf.read("manifest.json"))
-        with engine.connect() as conn:
+        revoked_keys, inactive_users = [], []
+        if existing:
+            create_backup("pre-restore")      # failure here aborts the restore: the current data must stay recoverable
+            with engine.connect() as conn:
+                revoked_keys = [r[0] for r in conn.execute(select(metadata.tables["api_keys"].c.id).where(metadata.tables["api_keys"].c.revoked == 1))] \
+                    if "revoked" in metadata.tables["api_keys"].c else []
+                inactive_users = [r[0] for r in conn.execute(select(users.c.id).where(users.c.active == 0))] if "active" in users.c else []
+        with engine.begin() as conn:                                   # one transaction, one commit
             for table in reversed(metadata.sorted_tables):           # children first
                 conn.execute(table.delete())
-            conn.commit()
             for table in metadata.sorted_tables:                      # parents first
                 wanted = {c.name for c in table.columns}
                 total = 0
@@ -192,22 +262,27 @@ def restore_backup(path: str | Path, force: bool = False) -> dict:
                         record = json.loads(line)
                         batch.append({k: _dec(v) for k, v in record.items() if k in wanted})
                         if len(batch) >= CHUNK:
-                            conn.execute(insert(table), batch); conn.commit(); total += len(batch); batch = []
+                            conn.execute(insert(table), batch); total += len(batch); batch = []
                     if batch:
-                        conn.execute(insert(table), batch); conn.commit(); total += len(batch)
+                        conn.execute(insert(table), batch); total += len(batch)
                 loaded[table.name] = total
+            bad = {t: (loaded[t], manifest["tables"].get(t)) for t in loaded if loaded[t] != manifest["tables"].get(t)}
+            if bad:
+                raise ValueError(f"Restore check failed (loaded, expected): {bad}")      # rolls everything back
             if engine.dialect.name == "postgresql":
                 for table in metadata.sorted_tables:
                     pk = list(table.primary_key.columns)
                     if len(pk) == 1 and pk[0].type.python_type is int:
                         conn.execute(text(f"select setval(pg_get_serial_sequence('{table.name}', '{pk[0].name}'), greatest((select coalesce(max({pk[0].name}), 0) from {table.name}), 1))"))
-                conn.commit()
-        bad = {t: (loaded[t], manifest["tables"][t]) for t in loaded if loaded[t] != manifest["tables"].get(t)}
-        if bad:
-            raise ValueError(f"Restore check failed (loaded, expected): {bad}")
+            sessions = metadata.tables["auth_sessions"]
+            conn.execute(sessions.update().values(revoked=1))
+            for ids, tbl, col in ((revoked_keys, metadata.tables["api_keys"], "revoked"), (inactive_users, users, "active")):
+                for i in range(0, len(ids), 500):
+                    chunk = ids[i:i + 500]
+                    conn.execute(tbl.update().where(tbl.c.id.in_(chunk)).values({col: 1 if col == "revoked" else 0}))
     finally:
         _close_plain(zf)
-    return {"restored_from": path.name, "rows": sum(loaded.values()), "tables": loaded}
+    return {"restored_from": path.name, "rows": sum(loaded.values()), "tables": loaded, "sessions_revoked": True}
 
 
 def auto_backup_if_due(max_age_hours: float = 24.0, label: str = "automatic") -> dict | None:

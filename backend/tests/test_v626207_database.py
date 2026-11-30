@@ -56,10 +56,10 @@ def workspace(monkeypatch, tmp_path):
         "3,2026-09-12,T3,Money Transfer,,,not-a-number,SUCCESS,,1A850002\n", encoding="utf-8")
     (data / "commissions" / "latest_commission.csv").write_text(
         "circle,circle_name,bc_code,csp_id,csp_name,transaction_type,report_base,actual_commission,channel\n"
-        "1,Patna,1A85,1A850001,SAMPLE AGENT,AEPS ONUS WITHDRAWAL,1,30,RURAL\n"
+        "1,Patna,1A85,1A850001,KHUSHBU KHUSHBU,AEPS ONUS WITHDRAWAL,1,30,RURAL\n"
         "1,Patna,1A85,1A850002,RAM,MONEY TRANSFER,2,12.3456,URBAN\n", encoding="utf-8")
     (data / "supplemental" / "latest_women_csp_roster.csv").write_text(
-        "csp_id,csp_name,transaction_count,period\n1A850001,Sample Agent,573,2026-09\n", encoding="utf-8")
+        "csp_id,csp_name,transaction_count,period\n1A850001,Khushbu Khushbu,573,2026-09\n", encoding="utf-8")
     (data / "audit" / "run_log.csv").write_text(
         "run_id,run_at_utc,transaction_period_start,transaction_period_end,transaction_sha256,commission_sha256,rate_master_sha256,"
         "successful_transactions,exception_groups,expected_commission,actual_commission,variance,settlement_ready\n"
@@ -104,7 +104,7 @@ def test_sync_records_sources_runs_and_history(db, workspace):
         assert [Decimal(str(r.amount)) if r.amount is not None else None for r in tx] == [Decimal("1000.50"), Decimal("2500"), None]
         assert tx[0].csp_id == "1A850001" and tx[1].extra["to_account"] == "****"
         cm = conn.execute(select(src_commission_rows).order_by(src_commission_rows.c.row_no)).all()
-        assert Decimal(str(cm[1].actual_commission)) == Decimal("12.3456") and cm[0].extra["csp_name"] == "SAMPLE AGENT"
+        assert Decimal(str(cm[1].actual_commission)) == Decimal("12.3456") and cm[0].extra["csp_name"] == "KHUSHBU KHUSHBU"
         women = conn.execute(select(src_generic_rows)).one()
         assert women.csp_id == "1A850001" and women.data["transaction_count"] == "573"
         run = conn.execute(select(recon_runs)).one()

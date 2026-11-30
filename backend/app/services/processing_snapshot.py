@@ -100,7 +100,27 @@ def build_snapshot(df, source_meta=None):
     return snap
 
 def save_snapshot(snapshot):
-    PATH.parent.mkdir(parents=True,exist_ok=True); PATH.write_text(json.dumps(snapshot,default=str),encoding='utf-8')
+    """Atomic write: a reader never sees a half-written snapshot."""
+    import uuid
+    PATH.parent.mkdir(parents=True,exist_ok=True)
+    tmp=PATH.with_name(f'{PATH.stem}.{uuid.uuid4().hex}.tmp')
+    try:
+        tmp.write_text(json.dumps(snapshot,default=str),encoding='utf-8')
+        tmp.replace(PATH)
+    finally:
+        try: tmp.unlink()
+        except (FileNotFoundError,PermissionError): pass
+
+def rebuild_snapshot():
+    """Delete the old snapshot, then rebuild from the current transactions (no stale copy if the rebuild fails)."""
+    tx_path=PATH.parent/'latest_transactions.csv'
+    try: PATH.unlink()
+    except FileNotFoundError: pass
+    if not tx_path.exists(): return None
+    from .upload_metadata import load_metadata
+    snap=build_snapshot(pd.read_csv(tx_path,low_memory=False),load_metadata().get('transactions'))
+    save_snapshot(snap)
+    return snap
 
 def load_snapshot():
     if not PATH.exists(): return None

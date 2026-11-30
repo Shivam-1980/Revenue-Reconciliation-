@@ -45,7 +45,7 @@ ROLES = {"super_admin", "org_admin", "operator", "viewer"}
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 PUBLIC_PATHS = {
-    "/", "/health", "/api/version",
+    "/", "/health", "/ready", "/api/version",
     "/api/auth/status", "/api/auth/session", "/api/auth/login",
     "/api/auth/logout", "/api/auth/oidc/login", "/api/auth/oidc/callback", "/api/auth/oidc/exchange",
     "/api/auth/oidc/config-status",   # the sign-in page needs this, unauthenticated, to decide whether to show an SSO button
@@ -111,8 +111,23 @@ AUTH_RATE = (10, 300)      # 10 auth attempts per 5 minutes per client IP
 API_RATE = (1200, 60)      # 1200 API calls per minute per client
 
 
+def _behind_proxy() -> bool:
+    return os.getenv("EKO_BEHIND_PROXY", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
+    """The caller's address. Behind the trusted reverse proxy (EKO_BEHIND_PROXY) only what that proxy itself sets is believed:
+    X-Real-IP (overwritten by the proxy) or the LAST X-Forwarded-For entry (the one the proxy appended). The leftmost
+    entry is client-controlled and never used."""
+    direct = request.client.host if request.client else "unknown"
+    if _behind_proxy():
+        real = request.headers.get("x-real-ip", "").strip()
+        if real:
+            return real[:64]
+        forwarded = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+        if forwarded:
+            return forwarded[-1][:64]
+    return direct
 
 
 def _enforce_auth_rate(request: Request):
@@ -126,32 +141,73 @@ def _enforce_auth_rate(request: Request):
 # ---------------------------------------------------------------------------
 # Lockout (per e-mail, applied whether or not the account exists: no enumeration)
 # ---------------------------------------------------------------------------
-def _throttle_row(conn, email):
-    return conn.execute("SELECT failed_count, locked_until FROM auth_login_throttle WHERE email=?", (email,)).fetchone()
+MAX_LOCK_SECONDS = 24 * 3600
+FAILURE_MEMORY_SECONDS = 24 * 3600
 
 
-def _check_locked(conn, email, now):
-    row = _throttle_row(conn, email)
+def _throttle_key(email: str, ip: str) -> str:
+    """Lockout is per (e-mail, client address): one attacker cannot lock a real user out from elsewhere."""
+    return f"{email}|{ip}"[:300]
+
+
+def _throttle_row(conn, key):
+    return conn.execute("SELECT failed_count, locked_until, updated_at FROM auth_login_throttle WHERE email=?", (key,)).fetchone()
+
+
+def _check_locked(conn, key, now):
+    row = _throttle_row(conn, key)
     if row and int(row["locked_until"]) > now:
         minutes = max(1, (int(row["locked_until"]) - now + 59) // 60)
         raise HTTPException(status_code=429, detail=f"Too many failed attempts. Try again in {minutes} minute(s).")
 
 
-def _record_failure(conn, email, now):
-    row = _throttle_row(conn, email)
-    count = (int(row["failed_count"]) if row else 0) + 1
-    locked_until = now + LOCKOUT_SECONDS if count >= LOCKOUT_THRESHOLD else 0
+def _record_failure(conn, key, now):
+    """Count a failure; from the 5th on the lock doubles each time (15 min, 30 min, 1 h ... max 24 h)."""
+    row = _throttle_row(conn, key)
+    previous = int(row["failed_count"]) if row else 0
+    if row and now - int(row["updated_at"]) > FAILURE_MEMORY_SECONDS:
+        previous = 0
+    count = previous + 1
+    locked_until = now + min(MAX_LOCK_SECONDS, LOCKOUT_SECONDS * (2 ** (count - LOCKOUT_THRESHOLD))) if count >= LOCKOUT_THRESHOLD else 0
     if row:
-        conn.execute("UPDATE auth_login_throttle SET failed_count=?, locked_until=?, updated_at=? WHERE email=?",
-                     (0 if locked_until else count, locked_until, now, email))
+        conn.execute("UPDATE auth_login_throttle SET failed_count=?, locked_until=?, updated_at=? WHERE email=?", (count, locked_until, now, key))
     else:
-        conn.execute("INSERT INTO auth_login_throttle(email, failed_count, locked_until, updated_at) VALUES(?,?,?,?)",
-                     (email, count, locked_until, now))
+        conn.execute("INSERT INTO auth_login_throttle(email, failed_count, locked_until, updated_at) VALUES(?,?,?,?)", (key, count, locked_until, now))
     return locked_until
 
 
-def _clear_failures(conn, email):
-    conn.execute("DELETE FROM auth_login_throttle WHERE email=?", (email,))
+def _clear_failures(conn, key):
+    conn.execute("DELETE FROM auth_login_throttle WHERE email=?", (key,))
+
+
+_last_purge = 0.0
+
+
+def purge_expired(conn, now: int, force: bool = False):
+    """Cheap housekeeping (at most every 10 minutes): old sessions, one-time OIDC codes and stale throttle rows."""
+    global _last_purge
+    if not force and time.monotonic() - _last_purge < 600:
+        return
+    _last_purge = time.monotonic()
+    for sql, args in (("DELETE FROM auth_sessions WHERE expires_at < ? OR (revoked=1 AND last_seen < ?)", (now - 86400, now - 86400)),
+                      ("DELETE FROM auth_login_throttle WHERE updated_at < ? AND locked_until < ?", (now - FAILURE_MEMORY_SECONDS, now)),
+                      ("DELETE FROM oidc_login_codes WHERE expires_at < ?", (now - 3600,)),
+                      ("DELETE FROM auth_otp_challenges WHERE expires_at < ?", (now - 86400,))):
+        try:
+            conn.execute(sql, args)
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+    try:
+        conn.commit()
+    except Exception:
+        pass
+
+
+def revoke_user_sessions(conn, user_id: str):
+    conn.execute("UPDATE auth_sessions SET revoked=1 WHERE user_id=?", (user_id,))
 
 
 def _audit(conn, user_id, org_id, event, detail):
@@ -175,18 +231,25 @@ def login(body: LoginRequest, request: Request, response: Response):
     """Verify the password and open a server-side session (lockout and rate limits apply)."""
     _enforce_auth_rate(request)
     email, now = body.email.strip().lower(), int(time.time())
+    key = _throttle_key(email, client_ip(request))
     conn = ps._db()
     try:
-        _check_locked(conn, email, now)
+        purge_expired(conn, now)
+        _check_locked(conn, key, now)
         user = conn.execute("SELECT * FROM users WHERE lower(email)=? AND active=1", (email,)).fetchone()
         password_ok = ps._verify_password(body.password, user["password_hash"] if user else _DUMMY_HASH)
         if not user or not password_ok:
-            locked_until = _record_failure(conn, email, now)
+            locked_until = _record_failure(conn, key, now)
             _audit(conn, user["id"] if user else None, user["organization_id"] if user else None, "auth.login_failed",
                    {"email": email, "ip": client_ip(request), "locked": bool(locked_until)})
             conn.commit()
             raise HTTPException(status_code=401, detail="Invalid email or password.")
-        _clear_failures(conn, email)
+        _clear_failures(conn, key)
+        if ps.needs_rehash(user["password_hash"]):
+            try:    # upgrade an older, cheaper hash now that the password is known
+                conn.execute("UPDATE users SET password_hash=? WHERE id=?", (ps._password_hash(body.password), user["id"]))
+            except Exception:
+                log.exception("Could not upgrade the password hash")
         session_id, csrf = _open_session(conn, user, request, now)
         _audit(conn, user["id"], user["organization_id"], "auth.login_succeeded", {"ip": client_ip(request)})
         conn.commit()
@@ -250,9 +313,11 @@ def _session_principal(session_id: str) -> dict | None:
     now = int(time.time())
     conn = ps._db()
     try:
-        row = conn.execute("SELECT s.*, u.email, u.role, u.organization_id, u.active FROM auth_sessions s JOIN users u ON u.id=s.user_id "
+        row = conn.execute("SELECT s.*, u.email, u.role, u.organization_id, u.active, o.active AS org_active FROM auth_sessions s "
+                           "JOIN users u ON u.id=s.user_id LEFT JOIN organizations o ON o.id=u.organization_id "
                            "WHERE s.id_hash=?", (_hmac(f"session:{session_id}"),)).fetchone()
-        if (not row or int(row["revoked"]) or not int(row["active"]) or int(row["expires_at"]) <= now
+        if (not row or int(row["revoked"]) or not int(row["active"]) or (row["org_active"] is not None and not int(row["org_active"]))
+                or int(row["expires_at"]) <= now
                 or now - int(row["last_seen"]) > SESSION_IDLE_SECONDS):
             return None
         if now - int(row["last_seen"]) > 60:
@@ -271,9 +336,12 @@ def _api_key_principal(raw_key: str) -> dict | None:
     digest = hashlib.sha256(raw_key.encode()).hexdigest()
     conn = ps._db()
     try:
-        row = conn.execute("SELECT * FROM api_keys WHERE key_hash=?", (digest,)).fetchone()
+        row = conn.execute("SELECT k.*, o.active AS org_active FROM api_keys k LEFT JOIN organizations o ON o.id=k.organization_id "
+                           "WHERE k.key_hash=?", (digest,)).fetchone()
         if not row or int(row["revoked"]) or int(row["expires_at"]) <= int(time.time()):
             return None
+        if row["org_active"] is not None and not int(row["org_active"]):
+            return None      # a deactivated organisation's keys stop working
         scopes = effective_scopes(json.loads(row["scopes_json"]))
         # "*" keys act as super_admin and "admin" keys as org_admin of their organisation, so the
         # existing role checks on user/key management apply to agents unchanged.
@@ -300,8 +368,24 @@ def authenticate_request(request: Request) -> dict | None:
             claims = ps.verify_token(header.split(None, 1)[1].strip())
         except HTTPException:
             return None
-        return {"sub": claims["sub"], "email": claims.get("email"), "role": claims["role"], "org": claims.get("org"), "via": "bearer"}
+        return _bearer_principal(claims)
     return None
+
+
+def _bearer_principal(claims: dict) -> dict | None:
+    """A signed token proves who logged in, not that the account is still allowed: reload the user row on every request
+    so deactivation, role changes and organisation deactivation take effect immediately."""
+    conn = ps._db()
+    try:
+        row = conn.execute("SELECT u.id, u.email, u.role, u.organization_id, u.active, o.active AS org_active FROM users u "
+                           "LEFT JOIN organizations o ON o.id=u.organization_id WHERE u.id=?", (claims.get("sub"),)).fetchone()
+    finally:
+        conn.close()
+    if not row or not int(row["active"]) or row["role"] not in ROLES:
+        return None
+    if row["org_active"] is not None and not int(row["org_active"]):
+        return None
+    return {"sub": row["id"], "email": row["email"], "role": row["role"], "org": row["organization_id"], "via": "bearer"}
 
 
 def authorization_error(principal: dict, method: str, path: str) -> str | None:
@@ -328,3 +412,13 @@ def authorization_error(principal: dict, method: str, path: str) -> str | None:
 
 def is_public(path: str) -> bool:
     return path in PUBLIC_PATHS or (not HOSTED and path in DOC_PATHS) or not path.startswith(("/api/", "/docs", "/redoc", "/openapi"))
+
+
+
+def hosted_multi_tenant() -> bool:
+    """True in hosted mode when the instance is not the single-organisation stack (business data has no organisation column)."""
+    import sys
+    main = sys.modules.get("app.main")
+    hosted = getattr(main, "APP_ENV", APP_ENV) in {"production", "hosted"}
+    single = getattr(main, "SINGLE_ORG", os.getenv("EKO_SINGLE_ORG", "").strip().lower() in {"1", "true", "yes", "on"})
+    return bool(hosted and not single)

@@ -1,3 +1,4 @@
+import hashlib
 import re
 import threading
 from collections import OrderedDict
@@ -22,7 +23,7 @@ def _memoized(parse):
         if not isinstance(series, pd.Series) or len(series) < _MEMO_MIN_ROWS:
             return parse(series)
         try:
-            key = (parse.__name__, len(series), str(series.dtype), series.name, int(pd.util.hash_pandas_object(series, index=False).sum()))
+            key = (parse.__name__, len(series), str(series.dtype), series.name, hashlib.sha256(pd.util.hash_pandas_object(series, index=False).values.tobytes()).hexdigest())
         except Exception:                                  # unhashable cell values: just parse
             return parse(series)
         with _memo_lock:
@@ -40,19 +41,38 @@ def _memoized(parse):
     return wrapper
 
 
+def normalize_numeric_text(series):
+    """Clean text numbers to a plain decimal string. Returns ``(text, negative)``.
+
+    ``text`` is a plain optionally-signed (optionally scientific) number, or <NA> when the value is not a number: Rs / Rs. /
+    INR / currency prefixes, thousands commas, a trailing ``/-`` or ``%`` and CR/DR suffixes are understood, but letters
+    are never silently stripped out of a value. ``negative`` marks (500) and ``500 DR`` style values (sign applied by the caller).
+    """
+    s=series.astype("string").str.strip()
+    neg=s.str.match(r"^\(.*\)$",na=False)
+    # CR/DR suffix (only directly after a digit or ')'): DR is a debit, i.e. negative; CR is plain positive.
+    dr=s.str.match(r"(?i)^.*[\d)]\s*DR\.?$",na=False)
+    s=s.str.replace(r"(?i)(?<=[\d)])\s*(?:CR|DR)\.?$", "", regex=True)
+    s=s.str.replace(r"[₹$€£¥]", "", regex=True)
+    s=s.str.replace(r"(?i)(?<![a-z])(?:rs|inr)(?![a-z])\.?", "", regex=True)      # Rs / Rs. / INR prefixes
+    s=s.str.replace(r"/-$", "", regex=True).str.replace("%", "", regex=False)
+    s=s.str.replace(",", "", regex=False).str.replace(r"\s+", "", regex=True)
+    s=s.str.replace(r"^\((.*)\)$", r"\g<1>", regex=True)
+    valid=s.str.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", na=False)
+    return s.where(valid), (neg | dr)
+
+
 @_memoized
 def parse_numeric_series(series):
     if pd.api.types.is_numeric_dtype(series):
         return pd.to_numeric(series, errors="coerce")
-    s=series.astype("string").str.strip()
-    neg=s.str.match(r"^\(.*\)$",na=False)
-    s=s.str.replace(r"[₹$€£]", "", regex=True)
-    s=s.str.replace(r"(?i)\bINR\b", "", regex=True)
-    s=s.str.replace(",", "", regex=False).str.replace(" ","",regex=False)
-    s=s.str.replace(r"[^0-9.\-+()]", "", regex=True)
-    s=s.str.replace(r"[()]", "", regex=True)
+    s,flip=normalize_numeric_text(series)
     out=pd.to_numeric(s,errors="coerce")
-    out.loc[neg & out.notna()]=-out.loc[neg & out.notna()].abs()
+    infinite=out.abs().eq(np.inf).fillna(False).astype(bool)
+    if infinite.any():
+        out=out.mask(infinite)
+    flip=flip & out.notna()
+    out.loc[flip]=-out.loc[flip].abs()
     return out
 
 

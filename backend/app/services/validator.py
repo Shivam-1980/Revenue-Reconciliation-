@@ -77,10 +77,13 @@ def validate_transaction_data(df):
     if negative_success: warnings.append(f"{negative_success} successful row(s) have negative transaction amounts. Reversal/refund treatment must be explicitly approved before financial reconciliation.")
     if missing_date: warnings.append(f"{missing_date} row(s) have no usable transaction date and will be excluded from the eligible financial population until corrected.")
     invalid_success_rows=int((success_mask & ~processable).sum())
-    valid=len(df)>0 and not missing
+    errors=[]
+    if len(df)>0 and int(processable.sum())==0:
+        errors.append("No row in the file is processable (every row is missing a usable amount, reference, CSP, type, status or date); the file cannot be used.")
+    valid=len(df)>0 and not missing and not errors
     return df,{"valid":valid,"missing_columns":missing,"mapped_columns":m,"rows":len(df),"processable_rows":int(processable.sum()),"excluded_rows":int((~processable).sum()),"duplicate_transaction_ids":dup,"duplicate_successful_transaction_ids":dup_success,"negative_success_amount_rows":negative_success,"missing_transaction_date":missing_date,
                "missing_csp":blank_csp,"missing_transaction_type":blank_type,"missing_transaction_id":blank_txid,"missing_status":blank_status,"status_column_present":status_present,"status_assumed_success":not status_present,
-               "invalid_amounts":invalid,"invalid_success_rows":invalid_success_rows,"warning_duplicate_transaction_ids":dup>0,"errors":[],"warnings":warnings}
+               "invalid_amounts":invalid,"invalid_success_rows":invalid_success_rows,"warning_duplicate_transaction_ids":dup>0,"errors":errors,"warnings":warnings}
 
 def validate_commission_data(df):
     df,m=standardize_schema(df,COMMISSION_ALIASES)
@@ -98,8 +101,11 @@ def validate_commission_data(df):
     if blank_csp: warnings.append(f"{blank_csp} commission row(s) have blank CSP and will be excluded from monetary matching.")
     if blank_type: warnings.append(f"{blank_type} commission row(s) have blank transaction type and will be excluded from monetary matching.")
     if invalid_base: warnings.append(f"{invalid_base} report-base values are blank/non-numeric; they remain unavailable and are never treated as transaction counts.")
+    errors=[]
+    if len(df)>0 and int(processable.sum())==0:
+        errors.append("No commission row is processable (every row is missing a numeric commission, CSP or transaction type); the file cannot be used.")
     date_source=next((src for src,std in m.items() if std=='commission_date'),None)
     date_granularity='month' if date_source in {'month','period'} else ('date' if date_source else None)
-    return df,{"valid":len(df)>0,"missing_columns":missing,"mapped_columns":m,"rows":len(df),"processable_rows":int(processable.sum()),"excluded_rows":int((~processable).sum()),"invalid_commission_values":invalid,
-               "invalid_report_base_values":invalid_base,"transaction_id_present":False,"commission_date_source":date_source,"commission_date_granularity":date_granularity,"errors":[],"warnings":warnings}
+    return df,{"valid":len(df)>0 and not errors,"missing_columns":missing,"mapped_columns":m,"rows":len(df),"processable_rows":int(processable.sum()),"excluded_rows":int((~processable).sum()),"invalid_commission_values":invalid,
+               "invalid_report_base_values":invalid_base,"transaction_id_present":False,"commission_date_source":date_source,"commission_date_granularity":date_granularity,"errors":errors,"warnings":warnings}
 

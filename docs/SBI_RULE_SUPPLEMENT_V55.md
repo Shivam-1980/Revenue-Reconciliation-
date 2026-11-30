@@ -35,7 +35,7 @@ These values supersede older V54 supplement values for Q2 and Q4 because the lat
 
 ## August 2026 source impact
 
-- Initial Deposit: all rows → conditional because KYC evidence is absent.
+- Initial Deposit: 4,077 rows → conditional because KYC evidence is absent.
 - PMJJBY: 41 August enrollments × Rs 30 = Rs 1,230.
 - PMSBY: 54 enrollments × Rs 1 = Rs 54.
 

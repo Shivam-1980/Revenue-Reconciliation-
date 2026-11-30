@@ -4,7 +4,7 @@ import json, os, sqlite3, time
 from pathlib import Path
 from app.services import platform_jobs
 from app.db_compat import USE_POSTGRES
-from app.services.tenant_storage import STORAGE_ROOT as WORKSPACE_ROOT
+from app.services.tenant_storage import STORAGE_ROOT as WORKSPACE_ROOT, valid_org_id
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
@@ -32,11 +32,27 @@ def _finish(job_id, status, result=None, error=None):
         c.commit()
     finally: c.close()
 
+_FORMULA_START = ('=', '+', '-', '@', chr(9), chr(13))
+
+
+def _neutralise_formulas(df):
+    """Spreadsheet formula injection: a text cell that starts with = + - @ is opened by Excel as a formula. Prefix a single quote."""
+    def fix(value):
+        return "'" + value if isinstance(value, str) and value.startswith(_FORMULA_START) else value
+    out = df.copy()
+    for col in out.columns:
+        if out[col].dtype == object or str(out[col].dtype).startswith('string'):
+            out[col] = out[col].map(fix)
+    out.columns = [fix(c) if isinstance(c, str) else c for c in out.columns]
+    return out
+
+
 def process_one():
     job=_claim_one()
     if not job: return False
     try:
         payload=json.loads(job['payload_json'])
+        if not valid_org_id(job['organization_id']): raise ValueError('Invalid organisation ID.')
         org_root=(WORKSPACE_ROOT / job['organization_id']).resolve()
         org_root.mkdir(parents=True, exist_ok=True)
         def safe_path(rel):
@@ -72,7 +88,7 @@ def process_one():
             from openpyxl import Workbook
             src=safe_path(payload.get('relative_path')); dst=safe_path(payload.get('output_path'))
             if not src.is_file(): raise ValueError('Reconciliation result does not exist; run reconciliation first.')
-            df=pd.read_csv(src, low_memory=False)
+            df=_neutralise_formulas(pd.read_csv(src, low_memory=False))
             dst.parent.mkdir(parents=True, exist_ok=True)
             # Export through pandas/openpyxl, keeping each organisation's output isolated.
             df.to_excel(dst, index=False, engine='openpyxl')

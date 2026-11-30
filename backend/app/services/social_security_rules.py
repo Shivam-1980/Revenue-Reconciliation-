@@ -39,7 +39,10 @@ def _period_month(period_value):
 
 @lru_cache(maxsize=4096)
 def _period_month_of_text(raw):
-    parsed = pd.to_datetime(raw, errors="coerce", dayfirst=False)
+    # dd-mm-yyyy / dd/mm/yyyy / dd.mm.yyyy labels are day-first; ISO and
+    # month-name labels are unaffected.
+    dayfirst = bool(re.match(r"^\d{1,2}[-/.]\d{1,2}[-/.]\d{4}", raw))
+    parsed = pd.to_datetime(raw, errors="coerce", dayfirst=dayfirst)
     if pd.notna(parsed):
         return int(parsed.month)
     for fmt in ("%B %Y", "%b %Y", "%B-%Y", "%b-%Y"):

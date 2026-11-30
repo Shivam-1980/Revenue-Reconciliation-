@@ -155,7 +155,7 @@ def test_legacy_overall_csp_dfs_xlsx_accepts_name_based_rows_without_official_id
     ws = wb.active
     ws.append([None, None, None, None, None, None, None, None, None, "MTD Achievement August'26"])
     ws.append([None, "Total Login Day (Aug'26)", "CSP Name", "Gender", "CSP Mail ID", "CSP Mobile number", None, "CSP Category", "Relationship Manager", None])
-    ws.append([None, "1A859007", "Abhimanyu Kumar Singh", "Male", "x@example.com", 9999999999, None, "Silver CSP", "Vandana", "Slab-1"])
+    ws.append([None, "1A850247", "Abhimanyu Kumar Singh", "Male", "x@example.com", 9999999999, None, "Silver CSP", "Vandana", "Slab-1"])
     ws.append([None, 29, "Abhishek Kumar", "Male", "y@example.com", 9999999998, None, "Gold CSP", "Vandana", "Slab-4"])
     bio = BytesIO(); wb.save(bio); bio.seek(0)
     file = StarletteUploadFile(filename="overall CSP DFS.xlsx", file=bio)
@@ -164,6 +164,6 @@ def test_legacy_overall_csp_dfs_xlsx_accepts_name_based_rows_without_official_id
     assert result["validation"]["periods"] == ["2026-08"]
     stored = pd.read_csv(supplemental / "latest_dfs_incentive_counts.csv", dtype=str).fillna("")
     assert len(stored) == 2
-    assert stored.loc[0, "csp_id"] == "1A859007"
+    assert stored.loc[0, "csp_id"] == "1A850247"
     assert stored.loc[1, "csp_id"] == ""
     assert stored.loc[1, "csp_name"] == "Abhishek Kumar"

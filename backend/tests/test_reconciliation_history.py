@@ -25,6 +25,10 @@ def test_period_key_rejects_missing_period_metadata():
 
 def test_history_snapshot_survives_current_workspace_changes(monkeypatch, tmp_path):
     monkeypatch.setattr(history, "HISTORY_DIR", tmp_path)
+    # Isolate from this machine's real run history and saved months: only the snapshot written below may be listed.
+    monkeypatch.setattr(history, "_legacy_audit_rows", lambda: [])
+    from app.services import period_store
+    monkeypatch.setattr(period_store, "saved_periods", lambda: {})
     snapshot = {"period_key": "2026-08", "period_label": "2026-08", "saved_at": "2026-10-27T00:00:00+00:00",
                 "summary": {"expected_commission": 1200.0, "actual_commission": 1100.0}, "csp": [], "transaction_types": [], "exceptions": []}
     (tmp_path / "2026-08.json").write_text(json.dumps(snapshot), encoding="utf-8")

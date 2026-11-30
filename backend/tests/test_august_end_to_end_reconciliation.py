@@ -43,6 +43,6 @@ def test_financial_comparable_subset_is_consistent():
 def test_gursewak_manual_alias_is_present_in_all_three_august_controls():
     ss = pd.read_csv(BACKEND / "app/data/supplemental/latest_social_security_counts.csv", dtype=str).fillna("")
     pb = pd.read_csv(BACKEND / "app/data/supplemental/latest_passbook_printing_counts.csv", dtype=str).fillna("")
-    assert int(((ss["csp_id"] == "1A859001") & (ss["transaction_type"] == "PMJJBY") & (pd.to_numeric(ss["count"]) == 2)).sum()) == 1
-    assert int(((ss["csp_id"] == "1A859001") & (ss["transaction_type"] == "PMSBY") & (pd.to_numeric(ss["count"]) == 14)).sum()) == 1
-    assert int(((pb["csp_id"] == "1A859001") & (pd.to_numeric(pb["count"]) == 3)).sum()) == 1
+    assert int(((ss["csp_id"] == "1A851828") & (ss["transaction_type"] == "PMJJBY") & (pd.to_numeric(ss["count"]) == 2)).sum()) == 1
+    assert int(((ss["csp_id"] == "1A851828") & (ss["transaction_type"] == "PMSBY") & (pd.to_numeric(ss["count"]) == 14)).sum()) == 1
+    assert int(((pb["csp_id"] == "1A851828") & (pd.to_numeric(pb["count"]) == 3)).sum()) == 1

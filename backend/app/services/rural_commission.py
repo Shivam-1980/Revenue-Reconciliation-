@@ -109,7 +109,10 @@ def parse_rural_csp_workbook(content, filename='Rural CSP'):
     if 'csp_id' not in df.columns or not login_cols:
         raise ValueError('Rural CSP file must contain CSP ID and a month-specific Total Login Day column.')
     login_col = login_cols[0]
-    period, period_start, period_end, login_header = _period_from_login_header(df.columns)
+    # Derive the period from the SAME column whose values are used as login days.
+    period, period_start, period_end, login_header = _period_from_login_header([login_col])
+    if not period:
+        period, period_start, period_end, login_header = _period_from_login_header(df.columns)
     if not period:
         raise ValueError(f'Could not determine period from login-day column: {login_col}')
     out = pd.DataFrame()
@@ -147,9 +150,6 @@ def parse_rural_csp_csv(content, filename='Rural CSP CSV'):
     """Parse a month-labelled Rural CSP CSV using the same explicit source fields as XLSX."""
     from io import BytesIO
     raw = pd.read_csv(BytesIO(content), encoding='utf-8-sig')
-    period, period_start, period_end, login_header = _period_from_login_header(raw.columns)
-    if not period:
-        raise ValueError('Could not determine month/year from Total Login Day (<month>) column.')
     df = _normalize_columns(raw)
     aliases = {
         'csp_id': ['csp_id', 'csp_code', 'csp_code_new', 'csp_id_code', 'csp_code_id', 'csp'],
@@ -167,6 +167,13 @@ def parse_rural_csp_csv(content, filename='Rural CSP CSV'):
     login_cols = [c for c in df.columns if 'total_login_day' in c or ('login' in c and 'day' in c)]
     if 'csp_id' not in df.columns or not login_cols:
         raise ValueError('Rural CSP CSV must contain CSP ID and a month-specific Total Login Day column.')
+    # Period comes from the original header of the very column used for login days.
+    login_pos = list(df.columns).index(login_cols[0])
+    period, period_start, period_end, login_header = _period_from_login_header([raw.columns[login_pos]])
+    if not period:
+        period, period_start, period_end, login_header = _period_from_login_header(raw.columns)
+    if not period:
+        raise ValueError('Could not determine month/year from Total Login Day (<month>) column.')
     out = pd.DataFrame(index=df.index)
     out['csp_id'] = df['csp_id'].map(norm)
     out['csp_name'] = df.get('csp_name', pd.Series('', index=df.index)).map(norm)

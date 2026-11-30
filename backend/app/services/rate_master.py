@@ -204,6 +204,22 @@ def _calculate_value(amount,rate,rate_type,fixed,cap,floor):
     if pd.notna(cap): v=min(v,_money(cap))
     return float(v.quantize(Decimal('0.01'),rounding=ROUND_HALF_UP))
 
+def _fraction_to_percent(value, label=''):
+    """Convert a stored fraction (0.005) to percentage points (0.50).
+
+    Exactly 1.0 is ambiguous (100% as a fraction vs 1% as percentage points), so it
+    is NOT scaled; a warning is logged for review instead of silently becoming 100%.
+    """
+    if value is None:
+        return value
+    if 0 < value < 1:
+        return value * 100
+    if value == 1:
+        import logging
+        logging.getLogger(__name__).warning('Ambiguous rate value exactly 1.0 in %s; kept as 1.0 percentage point (not x100). Review the rate master.', label)
+    return value
+
+
 def _normalize_kyc(value):
     """Normalize explicit KYC evidence without guessing missing/ambiguous values."""
     s=norm(value)
@@ -227,7 +243,8 @@ def apply_confirmed_remittance_reference_rules(rules, id_pattern=r'^CM0(18|21)-'
     import pandas as pd
     if rules is None:
         return rules
-    out=rules.copy().astype(object)
+    original=rules
+    out=rules.copy().astype(object)       # overlay is applied to this copy only
     ref_path=Path(__file__).resolve().parents[1] / 'data' / 'rate_master' / 'approved_rule_master_reference.csv'
     if not ref_path.exists():
         return out
@@ -260,7 +277,10 @@ def apply_confirmed_remittance_reference_rules(rules, id_pattern=r'^CM0(18|21)-'
     except Exception:
         # Never fail an upload because a reference override could not be applied;
         # tests assert the required approved rows exist in the release reference.
-        return out
+        # A half-applied overlay must not leak out: hand back the untouched input.
+        import logging
+        logging.getLogger(__name__).exception('Approved reference overlay failed; returning rules unchanged')
+        return original
 
 
 def apply_sbi_pdf_schedule_rules(rules):
@@ -356,6 +376,7 @@ def calculate_expected(transactions,rules, _allow_geo_scenario=False):
     if r.empty:
         out=tx.copy(); out['expected_commission']=np.nan; out['commission_rule_id']=pd.NA; out['rate_status']='Rate Master Missing'; out['rule_exists']=False; out['condition_failure']=False; out['required_evidence_missing']=False; out['condition_fail_reason']='No executable rule exists in the rate master'
         return out,{'missing_rules':len(out),'ambiguous_rules':0,'applied_rules':0,'pending_mapping_rules':0,'transaction_rules':0}
+    r['transaction_type']=map_unique(r['transaction_type'], norm)
     tx['rule_exists']=tx['rule_type'].isin(set(r['transaction_type'].astype(str)))
     tx['condition_failure']=False
     tx['required_evidence_missing']=False
@@ -471,7 +492,10 @@ def calculate_expected(transactions,rules, _allow_geo_scenario=False):
         if usable.any():
             period = tx.loc[usable,'transaction_date'].dt.to_period('M').astype(str)
             key = account_id.loc[usable] + '|' + period
-            order = key.groupby(key).cumcount()
+            # The "first two per account per month" cap must follow transaction
+            # date, not file row order.
+            _cap_frame = pd.DataFrame({'key': key, 'dt': tx.loc[usable,'transaction_date']})
+            order = _cap_frame.sort_values('dt', kind='stable').groupby('key').cumcount().reindex(key.index)
             keep = usable.copy(); keep.loc[usable] = order.lt(2).to_numpy()
             tx.loc[usable & ~keep,'expected_commission'] = 0.0
             tx.loc[usable,'condition_fail_reason'] = tx.loc[usable,'condition_fail_reason'].astype('string')
@@ -526,7 +550,12 @@ def calculate_expected(transactions,rules, _allow_geo_scenario=False):
 
     if applied.any() and 'rule_status' in r.columns:
         status=r.iloc[best_rule[applied]]['rule_status'].astype(str).str.upper().str.strip().to_numpy()
-        pos=np.flatnonzero(applied); pend=status=='MAPPING TO CONFIRM'; tx.loc[tx.index[pos[pend]],'rate_status']='Applied - Pending Mapping'
+        pos=np.flatnonzero(applied); pend=status=='MAPPING TO CONFIRM'
+        _pend_idx=tx.index[pos[pend]]
+        # Only rows still plainly "Applied": never overwrite Evidence Required,
+        # Condition Not Met, Ambiguous... set by earlier checks.
+        _pend_idx=_pend_idx[tx.loc[_pend_idx,'rate_status'].astype(str).eq('Applied').to_numpy()]
+        tx.loc[_pend_idx,'rate_status']='Applied - Pending Mapping'
     # Generic IMPS label cannot select Cash vs Transfer, even if a legacy rule matches.
     generic_imps = tx['rule_type'].eq('IMPS MONEY TRANSFER')
     if generic_imps.any():
@@ -835,8 +864,8 @@ def _schedule_rows(schedule_df, schedule_id):
         rp=_numeric_or_none(x.get('rural_rate'))
         up=_numeric_or_none(x.get('urban_rate'))
         # Rate schedules store percentages as fractions (0.005 = 0.50%).
-        if rp is not None and 0 < rp <= 1: rp *= 100
-        if up is not None and 0 < up <= 1: up *= 100
+        rp = _fraction_to_percent(rp, 'rural_rate')
+        up = _fraction_to_percent(up, 'urban_rate')
         rows.append({
             'min_amount': _numeric_or_none(x.get('txn_amount_from')),
             'max_amount': _numeric_or_none(x.get('txn_amount_to')),
@@ -1226,9 +1255,9 @@ def build_rate_master_from_workbook(content, filename='rate_master.xlsx', select
             # The Expected Commission sheet stores text such as 0.50%; keep it
             # as percentage points (0.50), not 0.005 and not 50.
             pct=pct_text
-        elif pct is not None and 0 < pct <= 1:
+        elif pct is not None and 0 < pct:
             # Commission Master stores Rate % as a fraction (0.005 = 0.50%).
-            pct=pct*100
+            pct=_fraction_to_percent(pct, 'rate_pct')
         if 'PERCENT' in rt or '% OF' in rt or '% P.A.' in rt or pct_text is not None:
             if pct is not None:
                 rr=pct if rr is None or pct_text is not None else rr

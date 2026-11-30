@@ -75,10 +75,10 @@ def test_matm_source_noncanonical_id_resolves_only_by_unique_current_bc_name(tmp
     commission_dir.mkdir()
     tx_dir.mkdir()
     pd.DataFrame([
-        {"period": "2026-08", "csp_id": "OTHER ISSUE", "csp_name": "Sample Agent", "matm_transaction_count": 65},
+        {"period": "2026-08", "csp_id": "OTHER ISSUE", "csp_name": "Khushbu Khushbu", "matm_transaction_count": 65},
     ]).to_csv(supplemental / "latest_matm_incentive_counts.csv", index=False)
     pd.DataFrame([
-        {"csp_id": "1A859006", "csp_name": "SAMPLE  AGENT", "transaction_type": "MATM CASH TRANSACTIONS INCENTIVE", "report_base": 41, "actual_commission": 123},
+        {"csp_id": "1A850687", "csp_name": "KHUSHBU  KHUSHBU", "transaction_type": "MATM CASH TRANSACTIONS INCENTIVE", "report_base": 41, "actual_commission": 123},
     ]).to_csv(commission_dir / "latest_commission.csv", index=False)
     monkeypatch.setattr(upload, "MATM_COUNTS", supplemental / "latest_matm_incentive_counts.csv")
     monkeypatch.setattr(upload, "CM", commission_dir)
@@ -86,7 +86,7 @@ def test_matm_source_noncanonical_id_resolves_only_by_unique_current_bc_name(tmp
 
     result = upload.matm_incentive_reconciliation()
     row = result["rows"][0]
-    assert row["csp_id"] == "1A859006"
+    assert row["csp_id"] == "1A850687"
     assert row["source_csp_id"] == "OTHER ISSUE"
     assert row["identity_resolution"] == "EXACT_UNIQUE_CURRENT_BC_NAME"
     assert row["expected_incentive"] == 195

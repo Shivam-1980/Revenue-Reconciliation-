@@ -77,7 +77,7 @@ def test_all_source_kpi_is_recomputed_per_period_not_accumulated():
 def test_prior_month_csp_aliases_are_not_applied_to_current_period_uploads():
     """Name/ID corrections from an old month must not silently mutate new uploads."""
     source = (Path(__file__).resolve().parents[1] / 'app' / 'api' / 'upload.py').read_text(encoding='utf-8')
-    assert "'GURSEWAK GURSEWAK':'1A859001'" not in source
+    assert "'GURSEWAK GURSEWAK':'1A851828'" not in source
     assert "WOMEN_ALIAS_PATH" not in source
     assert not (Path(__file__).resolve().parents[1] / 'app' / 'data' / 'csp_id_aliases.csv').exists()
 

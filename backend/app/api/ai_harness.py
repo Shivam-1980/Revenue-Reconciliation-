@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, HTTPException, Query, Body
 from app.api.reconciliation import load_result, _signature
 from app.services.upload_metadata import load_metadata
@@ -20,7 +21,8 @@ def investigate(limit: int = Query(100, ge=1, le=500)):
     except ValueError as exc:
         raise HTTPException(409, str(exc))
     except Exception as exc:
-        raise HTTPException(500, f"Harness investigation failed safely: {type(exc).__name__}: {exc}")
+        logging.getLogger("eko.ai_harness").exception("investigation failed")
+        raise HTTPException(500, "Harness investigation failed safely. Details are in the server log.")
 
 
 @router.post('/triage')
@@ -35,7 +37,8 @@ def triage(limit: int = Query(100, ge=1, le=500)):
     except ValueError as exc:
         raise HTTPException(409, str(exc))
     except Exception as exc:
-        raise HTTPException(500, f"Investigation triage failed safely: {type(exc).__name__}: {exc}")
+        logging.getLogger("eko.ai_harness").exception("triage failed")
+        raise HTTPException(500, "Investigation triage failed safely. Details are in the server log.")
 
 
 @router.get('/tools')
@@ -51,4 +54,5 @@ def execute_tool(tool_name: str, payload: dict = Body(default={} )):
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     except Exception as exc:
-        raise HTTPException(409, f"Tool could not complete safely: {type(exc).__name__}: {exc}")
+        logging.getLogger("eko.ai_harness").exception("tool failed")
+        raise HTTPException(409, "Tool could not complete safely. Details are in the server log.")

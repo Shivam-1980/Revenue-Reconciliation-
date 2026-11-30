@@ -14,16 +14,29 @@ import json
 from decimal import Decimal
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import and_, func, select
 
 from app import database
 from app.db_schema import (audit_events, recon_history_snapshots, recon_result_rows, recon_runs, src_commission_rows,
                            src_generic_rows, src_transaction_rows, src_uploads)
 from app.platform_security import current_user
+from app import security_core
 from app.services import db_sync
 
-router = APIRouter()
+
+
+def _tenant_guard(request: Request):
+    """Business tables carry no organisation column, so in hosted multi-organisation mode these data routes would show every
+    organisation's rows to any key. They stay closed there (EKO_SINGLE_ORG=true opens them for a one-organisation stack)."""
+    if request.url.path.rstrip("/").endswith("/capabilities"):
+        return
+    if security_core.hosted_multi_tenant():
+        raise HTTPException(status_code=403, detail="The agent data API is disabled in hosted multi-organisation mode: its data is not organisation-scoped.")
+
+
+router = APIRouter(dependencies=[Depends(_tenant_guard)])
+_HIDDEN_FIELDS = {"source_file"}      # server file-system paths are never returned
 MAX_LIMIT = 5000
 ROW_TABLES = {"transactions": src_transaction_rows, "commission": src_commission_rows}
 
@@ -34,7 +47,7 @@ def _out(value):
     if isinstance(value, float):
         return format(Decimal(str(value)).normalize(), "f")
     if isinstance(value, dict):
-        return {k: _out(v) for k, v in value.items()}
+        return {k: _out(v) for k, v in value.items() if k not in _HIDDEN_FIELDS}
     if isinstance(value, (list, tuple)):
         return [_out(v) for v in value]
     if isinstance(value, str) and value[:1] in "{[":
@@ -261,7 +274,9 @@ def csp_overview(csp_id: str):
 
 
 @router.get("/audit-events")
-def audit_log(after_id: int = Query(0, ge=0), event_type: Optional[str] = None, limit: int = Query(500, ge=1, le=MAX_LIMIT)):
+def audit_log(request: Request, after_id: int = Query(0, ge=0), event_type: Optional[str] = None, limit: int = Query(500, ge=1, le=MAX_LIMIT)):
+    if current_user(request).get("role") not in {"super_admin", "org_admin"}:
+        raise HTTPException(status_code=403, detail="Only administrators can read the audit log.")
     q = select(audit_events).where(audit_events.c.id > after_id)
     if event_type:
         q = q.where(audit_events.c.event_type == event_type)

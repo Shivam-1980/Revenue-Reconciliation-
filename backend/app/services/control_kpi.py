@@ -2,6 +2,16 @@
 from typing import Optional, Tuple
 
 
+def _nn_int(value) -> int:
+    """NaN/None/garbage-safe non-negative int."""
+    try:
+        if value is None or value != value:
+            return 0
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def controlled_reconciliation_kpi(
     transaction_matched: int,
     transaction_groups: int,
@@ -19,14 +29,14 @@ def controlled_reconciliation_kpi(
     Inputs are clamped
     to non-negative integers; empty populations return None rather than 0%.
     """
-    tm = max(0, int(transaction_matched or 0))
-    tg = max(0, int(transaction_groups or 0))
-    rm = max(0, int(rural_matched or 0))
-    rg = max(0, int(rural_groups or 0))
-    dm = max(0, int(dfs_matched or 0))
-    dg = max(0, int(dfs_groups or 0))
-    wm = max(0, int(women_csp_matched or 0))
-    wg = max(0, int(women_csp_groups or 0))
+    tm = _nn_int(transaction_matched)
+    tg = _nn_int(transaction_groups)
+    rm = _nn_int(rural_matched)
+    rg = _nn_int(rural_groups)
+    dm = _nn_int(dfs_matched)
+    dg = _nn_int(dfs_groups)
+    wm = _nn_int(women_csp_matched)
+    wg = _nn_int(women_csp_groups)
     matched = tm + rm + dm + wm
     total = tg + rg + dg + wg
     rate = round(matched / total * 100, 2) if total else None
@@ -74,7 +84,7 @@ def all_source_control_kpi(
         passbook_matched, passbook_groups, tab_matched, tab_groups,
         loan_lead_matched, loan_lead_groups, matm_matched, matm_groups,
     ]
-    v = [max(0, int(x or 0)) for x in values]
+    v = [_nn_int(x) for x in values]
     matched = v[0] + v[2] + v[4] + v[6] + v[8] + v[10] + v[12] + v[14]
     groups = v[1] + v[3] + v[5] + v[7] + v[9] + v[11] + v[13] + v[15]
     rate = round(matched / groups * 100, 2) if groups else None
@@ -84,7 +94,7 @@ def all_source_control_kpi(
 
 def safe_dfs_headline_controls(matched_controls: int, total_controls: int, unresolved_source_rows: int):
     """Exclude DFS from combined headline when unresolved source IDs could overlap bank-only rows."""
-    matched=max(0,int(matched_controls or 0)); total=max(0,int(total_controls or 0)); unresolved=max(0,int(unresolved_source_rows or 0))
+    matched=_nn_int(matched_controls); total=_nn_int(total_controls); unresolved=_nn_int(unresolved_source_rows)
     if unresolved:
         return 0,0,False
     return matched,total,True
@@ -92,7 +102,7 @@ def safe_dfs_headline_controls(matched_controls: int, total_controls: int, unres
 
 def rural_control_group_count(rural_master_groups: int, unmapped_paid_csp_groups: int) -> int:
     """Count Rural master controls plus distinct bank-paid CSPs missing from that master."""
-    return max(0,int(rural_master_groups or 0))+max(0,int(unmapped_paid_csp_groups or 0))
+    return _nn_int(rural_master_groups)+_nn_int(unmapped_paid_csp_groups)
 
 
 def all_source_kpi_status(
@@ -109,7 +119,7 @@ def all_source_kpi_status(
     Women CSP Rule 24 is intentionally a separate KPI and is not in this scope.
     """
     expected = {
-        'Transactions': int(transaction_groups or 0) > 0,
+        'Transactions': _nn_int(transaction_groups) > 0,
         'Rural Commission': bool(rural_ready),
         'DFS': bool(dfs_ready),
         'PMJJBY/PMSBY': bool(social_security_ready),
@@ -120,10 +130,10 @@ def all_source_kpi_status(
     }
     missing = [name for name, ready in expected.items() if not ready]
     quality_issues = []
-    if int(unresolved_identity_rows or 0) > 0:
-        quality_issues.append(f'{int(unresolved_identity_rows)} unresolved CSP identity row(s)')
-    if int(unresolved_source_rows or 0) > 0:
-        quality_issues.append(f'{int(unresolved_source_rows)} source-quality exception row(s)')
+    if _nn_int(unresolved_identity_rows) > 0:
+        quality_issues.append(f'{_nn_int(unresolved_identity_rows)} unresolved CSP identity row(s)')
+    if _nn_int(unresolved_source_rows) > 0:
+        quality_issues.append(f'{_nn_int(unresolved_source_rows)} source-quality exception row(s)')
     if not any(expected.values()):
         return 'SOURCE_REQUIRED', missing + quality_issues
     if missing or quality_issues:
@@ -141,7 +151,7 @@ def resolved_dfs_headline_controls(rows, unresolved_source_rows: int = 0):
     """
     import re
     all_rows = list(rows or [])
-    if not int(unresolved_source_rows or 0):
+    if not _nn_int(unresolved_source_rows):
         matched = sum(1 for row in all_rows if str(row.get('status') or '').upper() == 'MATCHED')
         return matched, len(all_rows), bool(all_rows), 'READY' if all_rows else 'SOURCE_REQUIRED'
     eligible = [

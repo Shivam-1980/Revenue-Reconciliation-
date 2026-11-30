@@ -8,12 +8,27 @@ import pandas as pd
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from app.platform_security import current_user, record_audit
-from app.services.tenant_storage import workspace_dir, resolve_workspace_file
+from app.services import tenant_storage
+from app.services.tenant_storage import valid_org_id
 from app.services import platform_jobs
 
 router = APIRouter()
 _ALLOWED = {"transactions", "commission", "rate_master"}
 _MAX_BYTES = max(1, int(os.getenv("TENANT_UPLOAD_MAX_MB", "50"))) * 1024 * 1024
+
+def workspace_dir(org):
+    try:
+        return tenant_storage.workspace_dir(org)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid organisation workspace.")
+
+
+def resolve_workspace_file(org, rel):
+    try:
+        return tenant_storage.resolve_workspace_file(org, rel)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid organisation workspace.")
+
 
 def _actor(request: Request):
     actor = current_user(request)
@@ -24,6 +39,8 @@ def _actor(request: Request):
         org = request.headers.get("X-Eko-Workspace", "").strip()
     if not org:
         raise HTTPException(status_code=403, detail="An organisation workspace is required.")
+    if not valid_org_id(org):
+        raise HTTPException(status_code=400, detail="Invalid organisation workspace.")
     if actor.get("role") != "super_admin" and actor.get("org") != org:
         raise HTTPException(status_code=403, detail="Cross-organisation access denied.")
     return actor, org
@@ -53,7 +70,7 @@ async def upload_canonical_csv(kind: str, request: Request, file: UploadFile = F
         import io
         df = pd.read_csv(io.BytesIO(raw), low_memory=False)
     except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"CSV could not be parsed: {exc}")
+        raise HTTPException(status_code=422, detail="CSV could not be parsed. Check that it is a valid comma-separated file.")
     cols = {str(c).strip().lower() for c in df.columns}
     required = {
         "transactions": {"transaction_id", "csp_id", "transaction_type", "amount", "transaction_date"},

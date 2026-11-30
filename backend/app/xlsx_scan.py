@@ -31,6 +31,40 @@ class FastParseUnsupported(Exception):
     pass
 
 
+class XlsxRejected(ValueError):
+    """The workbook is refused outright (zip bomb / impossible column); never retried with another parser."""
+
+
+MAX_COLUMN_INDEX = 16383                     # Excel's last column (XFD), zero based
+MAX_XLSX_UNCOMPRESSED = int(os.getenv("EKO_XLSX_MAX_UNCOMPRESSED_BYTES", str(500 * 1024 * 1024)))
+MAX_MEMBER_RATIO = 1000                      # per-member uncompressed/compressed, only checked for members above 1 MB
+_RATIO_MIN_SIZE = 1024 * 1024
+
+
+def check_zip_safety(zf, max_total=None, max_ratio=MAX_MEMBER_RATIO):
+    """Reject a zip-bomb style workbook before any member is decompressed. ``zf`` is an open ``zipfile.ZipFile``."""
+    cap = MAX_XLSX_UNCOMPRESSED if max_total is None else max_total
+    total = 0
+    for info in zf.infolist():
+        total += info.file_size
+        if total > cap:
+            raise XlsxRejected(f"The XLSX file expands to more than {cap // (1024 * 1024)} MB when unpacked, which is not accepted.")
+        if info.file_size > _RATIO_MIN_SIZE and info.file_size > max_ratio * max(info.compress_size, 1):
+            raise XlsxRejected("The XLSX file contains a part with an abnormal compression ratio and was rejected as unsafe.")
+
+
+def check_xlsx_bytes(content):
+    """``check_zip_safety`` on raw bytes; bytes that are not a zip at all are left for the normal readers to report."""
+    import zipfile
+    from io import BytesIO
+    try:
+        zf = zipfile.ZipFile(BytesIO(content))
+    except zipfile.BadZipFile:
+        return
+    with zf:
+        check_zip_safety(zf)
+
+
 def xml_text(raw):
     """Text exactly as an XML parser reports it: line endings normalised, then entities decoded."""
     if raw is None:
@@ -54,6 +88,8 @@ def col_index(letters):
         n = 0
         for ch in letters:
             n = n * 26 + (ord(ch.upper()) - 64)
+        if n - 1 > MAX_COLUMN_INDEX or n < 1:
+            raise FastParseUnsupported()
         idx = _COL_CACHE[letters] = n - 1
     return idx
 

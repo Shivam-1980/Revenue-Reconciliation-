@@ -14,7 +14,11 @@ eko.example.com {
 	}
 
 	handle /api/* {
-		reverse_proxy 127.0.0.1:8000
+		reverse_proxy 127.0.0.1:8000 {
+			# overwrite client-supplied forwarding headers; the app trusts only this proxy (--forwarded-allow-ips 127.0.0.1)
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+		}
 	}
 	handle /health {
 		reverse_proxy 127.0.0.1:8000

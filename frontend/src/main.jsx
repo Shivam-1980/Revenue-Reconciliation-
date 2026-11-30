@@ -7,21 +7,28 @@ import "./theme.css";
 import "./dark.css";
 import { CommandPalette, NavToggle, SearchTrigger, SecurityChecklist, TextSizeControl, ThemeControl, UploadSteps, useCommandShortcut, useTheme, useUiScale } from "./ux.jsx";
 import { AuthGate, installAuthFetch, useAuth } from "./auth.jsx";
+import { installReadOnlyUi } from "./readonly.js";
 
 // Same host as the page, so the SameSite=Strict session cookie is always first-party.
-const API_BASE = import.meta.env.VITE_API_BASE || `${window.location.protocol}//${window.location.hostname}:8000`;
+// A build served together with the API behind nginx (Docker) sets VITE_API_BASE=same-origin: every call then stays on the
+// page's own address (/api/...). Any other value is used as the API address; unset keeps the local default (port 8000).
+const RAW_API_BASE = import.meta.env.VITE_API_BASE;
+const API_BASE = RAW_API_BASE === "same-origin" ? "" : (RAW_API_BASE || `${window.location.protocol}//${window.location.hostname}:8000`);
 // Session cookie + CSRF header on every API call; a 401 returns the user to sign-in.
 installAuthFetch(API_BASE);
+installReadOnlyUi(API_BASE);
 
 const friendlyApiError = (error, action = "request") => {
   const message = String(error?.message || error || "");
   if (/failed to fetch|networkerror|load failed|fetch failed/i.test(message)) {
-    return `Cannot connect to the Revenue Reconciliation backend while trying to ${action}. The backend API at http://127.0.0.1:8000 is not responding. Close any duplicate project windows, run start.bat from the extracted project folder, and wait for READY. If it still fails, run diagnostics_backend.bat and inspect backend_runtime.log. The selected file has not been confirmed as uploaded; retry only after the health URL opens.`;
+    return `Cannot connect to the Revenue Reconciliation backend while trying to ${action}. ${API_BASE ? `The backend API at ${API_BASE} is not responding. Close any duplicate project windows, run start.bat from the extracted project folder, and wait for READY. If it still fails, run diagnostics_backend.bat and inspect backend_runtime.log.` : "The server is not responding. Check your connection, wait a moment and try again, or contact your administrator."} The selected file has not been confirmed as uploaded; retry only after the health URL opens.`;
   }
   return message || `The backend could not ${action}. Check the backend window for details.`;
 };
+// localStorage can throw (blocked storage, private mode): reads never break the page.
+const readStore = key => { try { return localStorage.getItem(key); } catch (_) { return null; } };
 const fmt = n => new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(Number(n || 0));
-const money = n => `₹${fmt(Math.abs(Number(n || 0)))}`;
+const money = n => `${Number(n || 0) < 0 ? "-" : ""}₹${fmt(Math.abs(Number(n || 0)))}`;
 const signedMoney = n => `${Number(n || 0) < 0 ? "-" : ""}₹${fmt(Math.abs(Number(n || 0)))}`;
 const money0 = n => `₹${new Intl.NumberFormat("en-IN", {maximumFractionDigits:0}).format(Number(n || 0))}`;
 const money2 = n => `₹${new Intl.NumberFormat("en-IN", {maximumFractionDigits:2}).format(Number(n || 0))}`;
@@ -159,6 +166,8 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
   };
 
   const showHistoricalPeriod = async (periodKey) => {
+    // A CSP/type picked for one month may not exist in another, which would leave an empty table.
+    setCsp("All CSPs"); setType("All Transaction Types"); setStatus("All Status");
     if (periodKey === "current") {
       setSelectedHistory("current"); setViewingHistory(false);
       await loadReconciliation();
@@ -280,7 +289,7 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
       } else {
         // Never retain core results from a previous upload batch, but retain the
         // independent Rural control status fetched above.
-        setSummary(null); setCspData([]); setTypeData([]); setSocialSecurity(null); setPassbookCommission(null); setRuralCommission(null); setDfsCommission(null); setTabCommission(null); setMatmCommission(null); setLoanLeadCommission(null); setSourceTypeData([]); setSourceTypeTotal(0); setExceptions([]);
+        setSummary(null); setCspData([]); setTypeData([]); setSocialSecurity(null); setPassbookCommission(null); setSourceTypeData([]); setSourceTypeTotal(0); setExceptions([]);
         setDataError(d.ready_to_run ? "Sources are validated. Run reconciliation to calculate the current period." : "No completed transaction reconciliation. Upload and validate the current period's required files.");
         // Reconciliation is deliberately explicit. Upload/validation never triggers a financial run.
       }
@@ -383,31 +392,29 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
   };
 
   useEffect(() => {
-    // A full page load/refresh intentionally starts a clean reconciliation session.
-    // Uploaded period files and generated results are cleared server-side, while
-    // the permanent approved SBI rulebook and mapping catalogs remain available.
-    let live = true;
+    // A page load/refresh never deletes anything: the current month's uploads and results are kept on the server,
+    // so a reload (or a second browser tab) cannot wipe a colleague's work. Use "Clear workspace" for that.
     void loadHistoryList();
-    (async () => {
-      try {
-        const r = await fetch(`${API_BASE}/api/workspace/clear-current-data`, {method:"POST", cache:"no-store"});
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(d.detail || "Could not clear previous upload data.");
-        if (live) {
-          setSummary(null); setCspData([]); setTypeData([]); setSocialSecurity(null); setPassbookCommission(null); setRuralCommission(null); setDfsCommission(null); setTabCommission(null); setMatmCommission(null); setLoanLeadCommission(null);
-          setRuralCommission(null); setDfsCommission(null); setTabCommission(null); setMatmCommission(null);
-          setLoanLeadCommission(null); setSourceTypeData([]); setSourceTypeTotal(0); setExceptions([]);
-          setPeriodData([]); setTraceRows([]); setTraceTotal(0); setAuditData(null);
-          setHarnessReport(null); setHarnessToolResult(null); setUploadSources(null);
-          setDataError("");
-          await loadSourceStatus(false);
-        }
-      } catch (e) {
-        if (live) setDataError(friendlyApiError(e, "initialize a clean workspace"));
-      }
-    })();
-    return () => { live = false; };
+    void loadSourceStatus(false);
   }, []);
+
+  const canClearWorkspace = ["org_admin", "super_admin"].includes(String(user?.role || ""));
+  const clearWorkspace = async () => {
+    setOperationsMenuOpen(false);
+    if (!window.confirm("Clear the current workspace?\n\nThe uploaded files and results of the current period are deleted from the server. Saved (historical) months and the approved rule masters are kept. This cannot be undone.")) return;
+    try {
+      const r = await fetch(`${API_BASE}/api/workspace/clear-current-data`, {method:"POST", cache:"no-store"});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.detail || "Could not clear the workspace.");
+      setSummary(null); setCspData([]); setTypeData([]); setSocialSecurity(null); setPassbookCommission(null); setRuralCommission(null); setDfsCommission(null); setTabCommission(null); setMatmCommission(null);
+      setLoanLeadCommission(null); setSourceTypeData([]); setSourceTypeTotal(0); setExceptions([]);
+      setPeriodData([]); setTraceRows([]); setTraceTotal(0); setAuditData(null);
+      setHarnessReport(null); setHarnessToolResult(null); setUploadSources(null);
+      setViewingHistory(false); setSelectedHistory("current");
+      setDataError("");
+      await loadSourceStatus(false);
+    } catch (e) { setDataError(friendlyApiError(e, "clear the workspace")); }
+  };
   useEffect(() => { if (active === "Audit & Reports") loadAudit(); if (active === "Transaction Traceability") loadTrace(0); }, [active]);
   useEffect(() => {
     if (active !== "Period Analysis") return;
@@ -449,7 +456,14 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
       // Refresh means re-read the live backend state, not merely repaint React.
       // Disable browser HTTP caching so a changed upload/reconciliation cannot
       // leave the dashboard showing an earlier API response.
-      await loadSourceStatus(false);
+      if (viewingHistory && selectedHistory !== "current") {
+        // Viewing a saved month: re-read that month, never overwrite it with the current workspace's data.
+        const keepTab = active;
+        await showHistoricalPeriod(selectedHistory);
+        setActive(keepTab);
+      } else {
+        await loadSourceStatus(false);
+      }
       if (active === "Audit & Reports") await loadAudit();
       if (active === "Transaction Traceability") await loadTrace(0);
       if (active === "AI Harness") {
@@ -496,8 +510,17 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
   };
 
   const pieData = summary ? [{name:"Matched",value:Number(summary.count_matched_groups||0)},{name:"Exceptions",value:Math.max(0,Number(summary.count_control_groups||0)-Number(summary.count_matched_groups||0))}] : [];
-  const typeOptions = [...new Set(typeData.map(x => x.type))];
-  const cspOptions = [...new Set(cspData.map(x => x.csp))];
+  // Monthly incentive rows are shown in the type table but are not in typeData, so list them here too.
+  const MONTHLY_TYPE_OPTIONS = ['Rural Commission','DFS Incentive','Women CSP Incentive','Loan Lead Generation','TAB Incentive','Passbook Printer Cost Reimbursement','m-ATM Cash Incentive'];
+  const typeOptions = [...new Set([...typeData.map(x => x.type), ...MONTHLY_TYPE_OPTIONS])].sort((a,b)=>String(a).localeCompare(String(b)));
+  const cspOptions = [...new Set(cspData.map(x => x.csp))].sort((a,b)=>String(a).localeCompare(String(b),undefined,{numeric:true}));
+  // Filters live only on the detail pages, and each page shows only the filters that really change it.
+  // The Dashboard is a full-month overview and has no filters.
+  const PAGE_FILTERS = {'CSP Analysis':['csp'], 'Transaction Analysis':['type'], 'Exception Center':['csp','type','status']};
+  const FILTER_PAGES = Object.keys(PAGE_FILTERS);
+  const pageFields = PAGE_FILTERS[active] || [];
+  const activeFilterCount = (pageFields.includes('csp') && csp !== "All CSPs") + (pageFields.includes('type') && type !== "All Transaction Types") + (pageFields.includes('status') && status !== "All Status");
+  const resetFilters = () => { setCsp("All CSPs"); setType("All Transaction Types"); setStatus("All Status"); };
 
   const periodLabel = (() => {
     const t = uploadSources?.transactions;
@@ -562,6 +585,7 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
             <div className="operations-menu-heading">Workspace</div>
             {[['Dashboard','Dashboard'],['Upload current-period files','Data Upload'],['Reconciliation controls','Reconciliation'],['Audit & Reports','Audit & Reports']].map(([label,target])=><button key={target} role="menuitem" onClick={()=>{setActive(target);setOperationsMenuOpen(false);}}>{label}</button>)}
             <div className="operations-menu-status"><span className={`menu-status-dot ${sourceStatus?.ready_to_run?'ready':''}`}/>{sourceStatus?.ready_to_run?'Sources validated':sourceStatus?.reconciliation_cached?'Latest results available':'Current period not ready'}</div>
+            {canClearWorkspace && <button role="menuitem" onClick={clearWorkspace}>Clear workspace</button>}
             <button role="menuitem" className="operations-menu-signout" onClick={()=>{setOperationsMenuOpen(false);signOut();}}>Sign out</button>
           </div>}
         </div>
@@ -585,7 +609,7 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
           <div className="head-actions">
             <label className="history-selector-label" title="Open a previously reconciled month"><span>Reconciled month</span><select value={selectedHistory} disabled={historyLoading} onChange={e=>void showHistoricalPeriod(e.target.value)}><option value="current">Current workspace</option>{historyPeriods.map(item=><option key={item.period_key} value={item.period_key}>{item.period_label}{item.legacy_audit_summary_only ? " · audit summary only" : ""}{item.saved_at ? ` · saved ${String(item.saved_at).slice(0,10)}` : ""}</option>)}</select></label>
             {viewingHistory && historyPeriods.find(p=>p.period_key===selectedHistory)?.restorable && <button className="enterprise-btn secondary" disabled={historyLoading} title="Bring this month's saved source files back into the workspace (no re-upload)" onClick={()=>void restoreSavedMonth(selectedHistory)}><RefreshCw size={15}/> Restore month files</button>}
-            <button className="enterprise-btn secondary" onClick={()=>setShowFilters(!showFilters)}><SlidersHorizontal size={15}/> Filters</button>
+            {FILTER_PAGES.includes(active) && <button className="enterprise-btn secondary" aria-expanded={showFilters} onClick={()=>setShowFilters(!showFilters)}><SlidersHorizontal size={15}/> Filters{activeFilterCount>0 ? ` (${activeFilterCount})` : ''}</button>}
             <button className="enterprise-btn secondary" onClick={()=>{setViewingHistory(false);setSelectedHistory("current");setActive('Data Upload')}}><Upload size={15}/> Upload</button>
             <button className="enterprise-btn primary" onClick={()=>runReconciliation(false)} disabled={running || !sourceStatus?.ready_to_run}>{running?<><RefreshCw size={15} className="spin"/> Running</>:<><Zap size={15}/> Run Reconciliation</>}</button>
           </div>
@@ -593,8 +617,9 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
         {autoRunNote && <div className="ux-autorun" role="status" aria-live="polite">{running?<RefreshCw size={15} className="spin"/>:<Clock3 size={15}/>}<span>{autoRunNote}</span>{!running&&<><button type="button" className="enterprise-btn primary small" onClick={runNowFromBanner}>Run now</button><button type="button" className="enterprise-btn secondary small" onClick={cancelAutoRun}>Cancel auto-run</button></>}</div>}
         {historyNotice && !viewingHistory && <div className="history-view-banner"><div><strong>Monthly history status</strong><span>{historyNotice}</span></div><button className="enterprise-btn secondary" onClick={()=>void loadHistoryList()}>Refresh history</button></div>}
         {viewingHistory && <div className="history-view-banner"><div><strong>Viewing saved reconciliation: {summary?.historical_period_label || selectedHistory}</strong><span>{summary?.historical_note ? summary.historical_note + " To restore full CSP-wise, transaction-type and exception details, upload that month's original source files in the current workspace and rerun reconciliation; the new full snapshot will replace this summary-only entry. · " : "Full read-only historical snapshot · "}saved {summary?.historical_saved_at ? new Date(summary.historical_saved_at).toLocaleString() : "previously"}. Current uploads and current-period calculations are unchanged.</span></div><button className="enterprise-btn secondary" onClick={()=>void showHistoricalPeriod("current")}>Return to current workspace</button></div>}
-        <div className={`enterprise-filter ${showFilters?'open':''}`}><div><label>Period</label><div className="filter-static">{periodLabel}</div></div><div><label>CSP</label><select value={csp} onChange={e=>setCsp(e.target.value)}><option>All CSPs</option>{cspOptions.map(x=><option key={x}>{x}</option>)}</select></div><div><label>Transaction Type</label><select value={type} onChange={e=>setType(e.target.value)}><option>All Transaction Types</option>{typeOptions.map(x=><option key={x}>{x}</option>)}</select></div><div><label>Status</label><select value={status} onChange={e=>setStatus(e.target.value)}><option>All Status</option><option>Open</option><option>Investigating</option><option>Resolved</option></select></div></div>
-        {active === 'Data Upload' ? <UploadWorkspace onUploaded={()=>{setViewingHistory(false);setSelectedHistory("current");autoRunStarted.current=false; setSummary(null); setCspData([]); setTypeData([]); setSocialSecurity(null); setPassbookCommission(null); setRuralCommission(null); setSourceTypeData([]); setSourceTypeTotal(0); setExceptions([]); setDataError('Waiting for current upload reconciliation...'); void loadSourceStatus(false)}} sourceStatus={sourceStatus} onRunRequested={()=>runReconciliation(false)} /> : active === 'Successful Transactions' ? <SourceDataView kind="transactions" title="Successful Transaction Sheet" subtitle="Complete row-level data fetched directly from the currently uploaded Successful Transaction source." icon={Database}/> : active === 'BC Commission Data' ? <SourceDataView kind="commission" title="BC Commission Sheet" subtitle="Complete row-level data fetched directly from the currently uploaded BC / Commission source." icon={CircleDollarSign}/> : active === 'SBI Expected Commission Rule' ? <SourceDataView kind="expected_commission_rule" title="SBI Expected Commission Rule" subtitle="Permanent SBI commission master. Use the workbook-sheet selector to view both Consolidated Commission Master and Slabs & Incentive Matrices, including DFS targets, monthly incentives, and average-balance matrix." icon={FileText}/> : active === 'Data Processing' ? <ProcessingView/> : active === 'Period Analysis' ? <PeriodAnalysisView grain={periodGrain} setGrain={setPeriodGrain} data={periodData} error={periodError} start={periodStart} setStart={setPeriodStart} end={periodEnd} setEnd={setPeriodEnd} csp={periodCsp} setCsp={setPeriodCsp} type={periodType} setType={setPeriodType}/> : active === 'Audit & Reports' ? <><SecurityChecklist apiBase={API_BASE}/><AuditView auditData={auditData} onRefresh={loadAudit} onRun={runReconciliation}/></> : active === 'Transaction Traceability' ? <TransactionTraceView rows={traceRows} total={traceTotal} offset={traceOffset} search={traceSearch} setSearch={setTraceSearch} onSearch={()=>loadTrace(0)} onPage={loadTrace}/> : active === 'Exception Center' ? <ExceptionCenterView exceptions={filteredExceptions} onExport={exportReport} search={search} setSearch={setSearch}/> : active === 'AI Harness' ? <AIHarnessView report={harnessReport} busy={harnessBusy} error={harnessError} onRun={runHarness} onRunTool={runHarnessTool} toolResult={harnessToolResult} toolBusy={harnessToolBusy}/> : active === 'CSP Transaction Counts' ? <CspTypeCountsView key={selectedHistory} snapshotRows={viewingHistory?historyCspType:null} monthLabel={viewingHistory?(summary?.historical_period_label||''):''}/> : active === 'CSP Analysis' ? <CspAnalysisView rows={filteredCsp} search={search} setSearch={setSearch} onExport={exportReport}/> : active === 'Transaction Analysis' ? <TransactionAnalysisView rows={typeData} socialSecurity={socialSecurity} search={search} setSearch={setSearch} onExport={exportReport}/> : <><ReconciliationView matmCommission={matmCommission} passbookCommission={passbookCommission} historicalWomenCspIncentive={viewingHistory ? (summary?.historical_snapshot ? (summary?.supplemental?.women_csp_incentive || null) : null) : null} viewingHistory={viewingHistory} ruralCommission={ruralCommission} dfsCommission={dfsCommission} tabCommission={tabCommission} loanLeadCommission={loanLeadCommission} summary={summary} uploadSources={uploadSources} dataError={dataError} cspData={filteredCsp} typeData={typeData} sourceTypeData={sourceTypeData} sourceTypeTotal={sourceTypeTotal} exceptions={filteredExceptions} pieData={pieData} search={search} setSearch={setSearch} csp={csp} type={type} status={status} apiVersion={apiVersion} onShowFilters={()=>setShowFilters(true)} onExport={exportReport} onNavigate={setActive}/></>}
+        <div className={`enterprise-filter ${showFilters && FILTER_PAGES.includes(active)?'open':''}`} style={{gridTemplateColumns:`repeat(${pageFields.length+2}, minmax(0,1fr))`}}><div><label>Period</label><div className="filter-static">{periodLabel}</div></div>{pageFields.includes('csp') && <div><label>CSP</label><select value={csp} onChange={e=>setCsp(e.target.value)}><option>All CSPs</option>{cspOptions.map(x=><option key={x}>{x}</option>)}</select></div>}{pageFields.includes('type') && <div><label>Transaction Type</label><select value={type} onChange={e=>setType(e.target.value)}><option>All Transaction Types</option>{typeOptions.map(x=><option key={x}>{x}</option>)}</select></div>}{pageFields.includes('status') && <div><label>Status</label><select value={status} onChange={e=>setStatus(e.target.value)}><option>All Status</option><option>Open</option><option>Investigating</option><option>Resolved</option></select></div>}<div className="filter-reset-cell"><label>&nbsp;</label><button type="button" className="enterprise-btn secondary" disabled={activeFilterCount===0} onClick={resetFilters}>Reset filters</button></div></div>
+        {FILTER_PAGES.includes(active) && activeFilterCount>0 && <div className="history-view-banner" role="status"><div><strong>Filter laga hai: {[pageFields.includes('csp')&&csp!=="All CSPs"&&`CSP ${csp}`, pageFields.includes('type')&&type!=="All Transaction Types"&&`Type ${type}`, pageFields.includes('status')&&status!=="All Status"&&`Status ${status}`].filter(Boolean).join(' · ')}</strong><span>Dikh rahe hain: {active==='CSP Analysis' ? `${filteredCsp.length} / ${cspData.length} CSP` : active==='Transaction Analysis' ? `${typeData.filter(r=>type==="All Transaction Types"||r.type===type).length} / ${typeData.length} transaction types` : `${filteredExceptions.length} / ${exceptions.length} exceptions`}.</span></div><button className="enterprise-btn secondary" onClick={resetFilters}>Reset filters</button></div>}
+        {active === 'Data Upload' ? <UploadWorkspace onUploaded={()=>{setViewingHistory(false);setSelectedHistory("current");autoRunStarted.current=false; setSummary(null); setCspData([]); setTypeData([]); setSocialSecurity(null); setPassbookCommission(null); setRuralCommission(null); setSourceTypeData([]); setSourceTypeTotal(0); setExceptions([]); setDataError('Waiting for current upload reconciliation...'); void loadSourceStatus(false)}} sourceStatus={sourceStatus} onRunRequested={()=>runReconciliation(false)} /> : active === 'Successful Transactions' ? <SourceDataView kind="transactions" title="Successful Transaction Sheet" subtitle="Complete row-level data fetched directly from the currently uploaded Successful Transaction source." icon={Database}/> : active === 'BC Commission Data' ? <SourceDataView kind="commission" title="BC Commission Sheet" subtitle="Complete row-level data fetched directly from the currently uploaded BC / Commission source." icon={CircleDollarSign}/> : active === 'SBI Expected Commission Rule' ? <SourceDataView kind="expected_commission_rule" title="SBI Expected Commission Rule" subtitle="Permanent SBI commission master. Use the workbook-sheet selector to view both Consolidated Commission Master and Slabs & Incentive Matrices, including DFS targets, monthly incentives, and average-balance matrix." icon={FileText}/> : active === 'Data Processing' ? <ProcessingView/> : active === 'Period Analysis' ? <PeriodAnalysisView grain={periodGrain} setGrain={setPeriodGrain} data={periodData} error={periodError} start={periodStart} setStart={setPeriodStart} end={periodEnd} setEnd={setPeriodEnd} csp={periodCsp} setCsp={setPeriodCsp} type={periodType} setType={setPeriodType}/> : active === 'Audit & Reports' ? <><SecurityChecklist apiBase={API_BASE}/><AuditView auditData={auditData} onRefresh={loadAudit} onRun={runReconciliation}/></> : active === 'Transaction Traceability' ? <TransactionTraceView rows={traceRows} total={traceTotal} offset={traceOffset} search={traceSearch} setSearch={setTraceSearch} onSearch={()=>loadTrace(0)} onPage={loadTrace}/> : active === 'Exception Center' ? <ExceptionCenterView exceptions={filteredExceptions} onExport={exportReport} search={search} setSearch={setSearch}/> : active === 'AI Harness' ? <AIHarnessView report={harnessReport} busy={harnessBusy} error={harnessError} onRun={runHarness} onRunTool={runHarnessTool} toolResult={harnessToolResult} toolBusy={harnessToolBusy}/> : active === 'CSP Transaction Counts' ? <CspTypeCountsView key={selectedHistory} snapshotRows={viewingHistory?historyCspType:null} monthLabel={viewingHistory?(summary?.historical_period_label||''):''}/> : active === 'CSP Analysis' ? <CspAnalysisView rows={filteredCsp} search={search} setSearch={setSearch} onExport={exportReport}/> : active === 'Transaction Analysis' ? <TransactionAnalysisView rows={type==="All Transaction Types" ? typeData : typeData.filter(r=>r.type===type)} socialSecurity={socialSecurity} search={search} setSearch={setSearch} onExport={exportReport}/> : <><ReconciliationView matmCommission={matmCommission} passbookCommission={passbookCommission} historicalWomenCspIncentive={viewingHistory ? (summary?.historical_snapshot ? (summary?.supplemental?.women_csp_incentive || null) : null) : null} viewingHistory={viewingHistory} ruralCommission={ruralCommission} dfsCommission={dfsCommission} tabCommission={tabCommission} loanLeadCommission={loanLeadCommission} summary={summary} uploadSources={uploadSources} dataError={dataError} cspData={cspData} typeData={typeData} sourceTypeData={sourceTypeData} sourceTypeTotal={sourceTypeTotal} exceptions={exceptions} pieData={pieData} search={search} setSearch={setSearch} csp="All CSPs" type="All Transaction Types" status="All Status" apiVersion={apiVersion} onShowFilters={()=>{setActive('Transaction Analysis');setShowFilters(true)}} onExport={exportReport} onNavigate={setActive}/></>}
         <footer className="enterprise-footer"><span><ShieldCheck size={13}/> Financial calculations use deterministic reconciliation rules.</span><span>AI assists with data understanding and exception explanations.</span></footer>
       </main>
     </div>
@@ -771,7 +796,7 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
   const maxType = Math.max(1,...topTypes.map(x=>Number(x.txns||0)));
   const sourceRows = [...sourceTypeData].sort((a,b)=>Number(b.txns||0)-Number(a.txns||0)).slice(0,7);
   const auditOk = Number(summary?.condition_audit?.ok || 0);
-  const auditFail = Number(summary?.condition_audit?.failed || summary?.condition_audit?.error || 0);
+  const auditFail = Number(summary?.condition_audit?.condition_fail ?? summary?.condition_audit?.failed ?? summary?.condition_audit?.error ?? 0);
   const productRows = Array.isArray(summary?.product_wise_commission) ? summary.product_wise_commission : [];
   const initialDepositCalc = summary?.initial_deposit_conditional_calculation || {};
   const initialDepositSlabs = Array.isArray(initialDepositCalc.slabs) ? initialDepositCalc.slabs : [];
@@ -1017,7 +1042,7 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
           </tr>)}</tbody>
         </table>
       </div>}
-      <div className="rr-card-foot"><span>Showing all comparable and non-comparable transaction types from the current reconciliation run.</span><button className="rr-btn rr-secondary small" onClick={onShowFilters}><Filter size={14}/> Refine filters</button></div>
+      <div className="rr-card-foot"><span>Showing all comparable and non-comparable transaction types from the current reconciliation run.</span><button className="rr-btn rr-secondary small" onClick={onShowFilters}><Filter size={14}/> Filter by type (Transaction Analysis)</button></div>
     </section>
 
     <section className="rr-control-summary-grid">
@@ -1114,7 +1139,9 @@ function CspTypeCountsView({snapshotRows=null,monthLabel=""}){
   const compared=all.filter(r=>r.bank!=null), cspCompared=cspRows.filter(r=>r.types>0);
   const sum=(a,k)=>a.reduce((t,r)=>t+(Number(r[k])||0),0);
   const csv=()=>{const head=byCsp?["Agent code","Transactions in successful sheet","Transactions in bank report","Difference (sheet minus bank)","Transaction types with a difference","Sheet transactions of types missing in bank report"]:["Agent code","Transaction type","Transactions in successful sheet","Transactions in bank report","Difference (sheet minus bank)","Result"];
-    const lines=[head.join(",")].concat(shown.map(r=>(byCsp?[r.csp,r.file,r.bank,r.diff??"",r.differ,r.notInBank]:[r.csp,`"${String(r.type).replace(/"/g,'""')}"`,r.file,r.bank??"",r.diff??"",r.status]).join(",")));
+    // Every field is quoted; text that a spreadsheet could read as a formula (= + - @ tab CR) gets a leading apostrophe. Real numbers stay numbers.
+    const cell=v=>{const t=typeof v==="number"&&Number.isFinite(v)?String(v):String(v??"");const safe=typeof v!=="number"&&/^[=+\-@\t\r]/.test(t)?"'"+t:t;return `"${safe.replace(/"/g,'""')}"`};
+    const lines=[head.map(cell).join(",")].concat(shown.map(r=>(byCsp?[r.csp,r.file,r.bank,r.diff??"",r.differ,r.notInBank]:[r.csp,r.type,r.file,r.bank??"",r.diff??"",r.status]).map(cell).join(",")));
     const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([lines.join("\n")],{type:"text/csv"}));a.download=byCsp?"csp_wise_transaction_count_difference.csv":"csp_and_type_wise_transaction_counts.csv";a.click()};
   const page=shown.slice(offset,offset+limit);
   const diffCell=d=><td className={d?'warn-text':''}>{d==null?"N/A":(d>0?"+":"")+fmt(d)}</td>;
@@ -1356,7 +1383,7 @@ function UploadCard({title,description,file,setFile,result,loading,onUpload,requ
   const onDrop=e=>{e.preventDefault();setDrag(false);accept(e.dataTransfer?.files?.[0])};
   const isRequired=/^\s*[12]\./.test(title);
   const v=result?.data?.validation;
-  const short=String(description||"").split(/(?<=[.!?])\s/)[0];
+  const short=String(description||"").split(/([.!?])\s/).slice(0,2).join("");
   return <div className={`card upload-card ${isRequired?"is-required":""}`}><div className="upload-card-icon"><Upload size={20}/></div><span className={`ux-badge ${isRequired?"req":"opt"}`}>{isRequired?"Required":"Optional"}</span><h3>{title}</h3><p>{short}</p>{description&&description!==short&&<details className="ux-more"><summary>More details</summary><p>{description}</p></details>}
     <label className={`dropzone ${drag?"drag":""} ${file?"has-file":""}`} onDragOver={e=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)} onDrop={onDrop}><input type="file" accept={xlsxOnly?".xlsx":".csv,.xlsx"} onChange={onChange}/><FileCheck2 size={24}/><strong>{file?file.name:"Drop a file here or click to choose"}</strong><span>{file?`${(file.size/1024/1024).toFixed(2)} MB`:(xlsxOnly?"XLSX workbook":"CSV or XLSX")}</span></label>
     {pickError&&<div className="ux-inline-error" role="alert"><AlertTriangle size={13}/> {pickError}</div>}
@@ -1414,21 +1441,21 @@ class FrontendErrorBoundary extends React.Component {
   static getDerivedStateFromError(error) { return { error }; }
   componentDidCatch(error, info) { console.error("Revenue Reconciliation UI render failed", error, info); }
   render() {
-    if (this.state.error) return <div style={{fontFamily:"system-ui",padding:28,maxWidth:900,margin:"40px auto",background:"white",border:"1px solid #fecaca",borderRadius:12,color:"#7f1d1d"}}><h2>Dashboard could not render</h2><p>The frontend encountered a JavaScript error instead of showing a blank page.</p><pre style={{whiteSpace:"pre-wrap",background:"#fff7f7",padding:14,borderRadius:8}}>{String(this.state.error?.stack || this.state.error)}</pre><button onClick={()=>window.location.reload()} style={{padding:"10px 14px",background:"#0f766e",color:"white",border:0,borderRadius:8,cursor:"pointer"}}>Reload dashboard</button></div>;
+    if (this.state.error) return <div style={{fontFamily:"system-ui",padding:28,maxWidth:900,margin:"40px auto",background:"white",border:"1px solid #fecaca",borderRadius:12,color:"#7f1d1d"}}><h2>Dashboard could not render</h2><p>The dashboard hit an unexpected error. Reload the page; if it keeps happening, contact your administrator (technical details are in the browser console).</p><button onClick={()=>window.location.reload()} style={{padding:"10px 14px",background:"#0f766e",color:"white",border:0,borderRadius:8,cursor:"pointer"}}>Reload dashboard</button></div>;
     return this.props.children;
   }
 }
 
 function PlatformWorkspacePage() {
- const [status,setStatus]=useState(null), [job,setJob]=useState(null), [message,setMessage]=useState(""), [busy,setBusy]=useState(false), [workspaceId,setWorkspaceId]=useState(localStorage.getItem("eko_platform_workspace_id")||"");
- const platformFetch=async(url, options={})=>{const headers=new Headers(options.headers||{}); const selectedOrg=localStorage.getItem("eko_platform_workspace_id"); if(selectedOrg) headers.set("X-Eko-Workspace",selectedOrg); return fetch(url,{...options,headers});};
+ const [status,setStatus]=useState(null), [job,setJob]=useState(null), [message,setMessage]=useState(""), [busy,setBusy]=useState(false), [workspaceId,setWorkspaceId]=useState(readStore("eko_platform_workspace_id")||"");
+ const platformFetch=async(url, options={})=>{const headers=new Headers(options.headers||{}); const selectedOrg=readStore("eko_platform_workspace_id"); if(selectedOrg) headers.set("X-Eko-Workspace",selectedOrg); return fetch(url,{...options,headers});};
  const refresh=async()=>{const r=await platformFetch(`${API_BASE}/api/tenant-workspace/status`);const d=await r.json();if(!r.ok)throw new Error(d.detail||"Workspace unavailable");setStatus(d)};
  useEffect(()=>{refresh().catch(e=>setMessage(e.message));},[]);
- useEffect(()=>{if(!job||!["queued","running"].includes(job.status))return;const timer=setInterval(async()=>{try{const selectedOrg=localStorage.getItem("eko_platform_workspace_id");const statusUrl=`${API_BASE}/api/platform/jobs/${job.id}${selectedOrg?`?organization_id=${encodeURIComponent(selectedOrg)}`:""}`;const r=await platformFetch(statusUrl);const d=await r.json();if(r.ok){setJob(d);if(["succeeded","failed"].includes(d.status)){setMessage(d.status==="succeeded"?"Job completed successfully.":(d.error||"Job failed."));refresh().catch(()=>{});}}}catch(e){setMessage(e.message)}},1500);return()=>clearInterval(timer)},[job?.id,job?.status]);
+ useEffect(()=>{if(!job||!["queued","running"].includes(job.status))return;const timer=setInterval(async()=>{try{const selectedOrg=readStore("eko_platform_workspace_id");const statusUrl=`${API_BASE}/api/platform/jobs/${job.id}${selectedOrg?`?organization_id=${encodeURIComponent(selectedOrg)}`:""}`;const r=await platformFetch(statusUrl);const d=await r.json();if(r.ok){setJob(d);if(["succeeded","failed"].includes(d.status)){setMessage(d.status==="succeeded"?"Job completed successfully.":(d.error||"Job failed."));refresh().catch(()=>{});}}}catch(e){setMessage(e.message)}},1500);return()=>clearInterval(timer)},[job?.id,job?.status]);
  const upload=async(kind,file)=>{if(!file)return;setBusy(true);setMessage("");try{const fd=new FormData();fd.append("file",file);const r=await platformFetch(`${API_BASE}/api/tenant-workspace/uploads/${kind}`,{method:"POST",body:fd});const d=await r.json();if(!r.ok)throw new Error(typeof d.detail==="string"?d.detail:JSON.stringify(d.detail));setMessage(`${kind}: uploaded ${d.rows} rows.`);await refresh()}catch(e){setMessage(e.message)}finally{setBusy(false)}};
  const start=async(path)=>{setBusy(true);setMessage("");try{const r=await platformFetch(`${API_BASE}/api/tenant-workspace/${path}`,{method:"POST"});const d=await r.json();if(!r.ok)throw new Error(typeof d.detail==="string"?d.detail:JSON.stringify(d.detail));setJob(d);setMessage(`${path} queued.`)}catch(e){setMessage(e.message)}finally{setBusy(false)}};
  const { signOut: logout } = useAuth();
- return <div style={{minHeight:"100vh",background:"#f8fafc",padding:28,fontFamily:"Inter,system-ui,sans-serif",color:"#0f172a"}}><div style={{maxWidth:980,margin:"0 auto"}}><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12}}><div><div style={{fontSize:11,fontWeight:800,letterSpacing:2,color:"#0f766e"}}>EKO · SBI PLATFORM</div><h1>Organisation workspace</h1><p style={{color:"#64748b"}}>Tenant-isolated hosted workflow. This path accepts canonical CSV inputs; the local XLSX workflow remains unchanged.</p></div><button onClick={logout}>Sign out</button></div>{message&&<div role="status" style={{padding:12,background:"#ecfeff",borderRadius:8,margin:"16px 0"}}>{message}</div>}<div style={{background:"white",border:"1px solid #e2e8f0",borderRadius:12,padding:20,marginTop:16}}><h2>Workspace selection (super-admin only)</h2><label style={{display:"block",fontWeight:700}}>Organisation ID<input value={workspaceId} onChange={e=>setWorkspaceId(e.target.value)} placeholder="Leave blank for your assigned organisation" style={{display:"block",width:"100%",maxWidth:420,padding:10,marginTop:6,border:"1px solid #cbd5e1",borderRadius:8}}/></label><button style={{marginTop:8}} onClick={()=>{localStorage.setItem("eko_platform_workspace_id",workspaceId.trim());refresh().then(()=>setMessage("Workspace selected and status refreshed.")).catch(e=>setMessage(e.message));}}>Select workspace</button></div><div style={{background:"white",border:"1px solid #e2e8f0",borderRadius:12,padding:20,marginTop:16}}><h2>1. Upload current-period source CSVs</h2>{[ ["transactions","Transactions CSV"],["commission","BC commission CSV"],["rate_master","SBI rate master CSV (optional)" ] ].map(([kind,label])=><label key={kind} style={{display:"block",margin:"14px 0",fontWeight:700}}>{label}<input type="file" accept=".csv,text/csv" disabled={busy} onChange={e=>upload(kind,e.target.files?.[0])} style={{display:"block",marginTop:6}}/></label>)}<button disabled={busy} onClick={()=>refresh().then(()=>setMessage("Workspace status refreshed.")).catch(e=>setMessage(e.message))}>Refresh status</button>{status&&<pre style={{whiteSpace:"pre-wrap",background:"#f1f5f9",padding:12,borderRadius:8}}>{JSON.stringify(status,null,2)}</pre>}</div><div style={{background:"white",border:"1px solid #e2e8f0",borderRadius:12,padding:20,marginTop:16}}><h2>2. Run reconciliation</h2><p>Worker uses the deterministic reconciliation engine. Transaction CSV must use normalized columns: transaction_id, csp_id, transaction_type, amount, transaction_date. Commission CSV must include csp_id and transaction_type.</p><button disabled={busy||!status?.ready_for_reconciliation} onClick={()=>start("reconciliation")}>Run reconciliation</button><button disabled={busy} onClick={()=>start("report-export")} style={{marginLeft:8}}>Export latest result to Excel</button>{job&&<pre style={{whiteSpace:"pre-wrap",background:"#f1f5f9",padding:12,borderRadius:8,marginTop:12}}>{JSON.stringify(job,null,2)}</pre>}<p style={{color:"#64748b",fontSize:12}}>Report download is available at /api/tenant-workspace/reports/latest after export completes.</p></div></div></div>
+ return <div style={{minHeight:"100vh",background:"#f8fafc",padding:28,fontFamily:"Inter,system-ui,sans-serif",color:"#0f172a"}}><div style={{maxWidth:980,margin:"0 auto"}}><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12}}><div><div style={{fontSize:11,fontWeight:800,letterSpacing:2,color:"#0f766e"}}>EKO · SBI PLATFORM</div><h1>Organisation workspace</h1><p style={{color:"#64748b"}}>Tenant-isolated hosted workflow. This path accepts canonical CSV inputs; the local XLSX workflow remains unchanged.</p></div><button onClick={logout}>Sign out</button></div>{message&&<div role="status" style={{padding:12,background:"#ecfeff",borderRadius:8,margin:"16px 0"}}>{message}</div>}<div style={{background:"white",border:"1px solid #e2e8f0",borderRadius:12,padding:20,marginTop:16}}><h2>Workspace selection (super-admin only)</h2><label style={{display:"block",fontWeight:700}}>Organisation ID<input value={workspaceId} onChange={e=>setWorkspaceId(e.target.value)} placeholder="Leave blank for your assigned organisation" style={{display:"block",width:"100%",maxWidth:420,padding:10,marginTop:6,border:"1px solid #cbd5e1",borderRadius:8}}/></label><button style={{marginTop:8}} onClick={()=>{try{localStorage.setItem("eko_platform_workspace_id",workspaceId.trim())}catch(_){};refresh().then(()=>setMessage("Workspace selected and status refreshed.")).catch(e=>setMessage(e.message));}}>Select workspace</button></div><div style={{background:"white",border:"1px solid #e2e8f0",borderRadius:12,padding:20,marginTop:16}}><h2>1. Upload current-period source CSVs</h2>{[ ["transactions","Transactions CSV"],["commission","BC commission CSV"],["rate_master","SBI rate master CSV (optional)" ] ].map(([kind,label])=><label key={kind} style={{display:"block",margin:"14px 0",fontWeight:700}}>{label}<input type="file" accept=".csv,text/csv" disabled={busy} onChange={e=>upload(kind,e.target.files?.[0])} style={{display:"block",marginTop:6}}/></label>)}<button disabled={busy} onClick={()=>refresh().then(()=>setMessage("Workspace status refreshed.")).catch(e=>setMessage(e.message))}>Refresh status</button>{status&&<pre style={{whiteSpace:"pre-wrap",background:"#f1f5f9",padding:12,borderRadius:8}}>{JSON.stringify(status,null,2)}</pre>}</div><div style={{background:"white",border:"1px solid #e2e8f0",borderRadius:12,padding:20,marginTop:16}}><h2>2. Run reconciliation</h2><p>Worker uses the deterministic reconciliation engine. Transaction CSV must use normalized columns: transaction_id, csp_id, transaction_type, amount, transaction_date. Commission CSV must include csp_id and transaction_type.</p><button disabled={busy||!status?.ready_for_reconciliation} onClick={()=>start("reconciliation")}>Run reconciliation</button><button disabled={busy} onClick={()=>start("report-export")} style={{marginLeft:8}}>Export latest result to Excel</button>{job&&<pre style={{whiteSpace:"pre-wrap",background:"#f1f5f9",padding:12,borderRadius:8,marginTop:12}}>{JSON.stringify(job,null,2)}</pre>}<p style={{color:"#64748b",fontSize:12}}>Report download is available at /api/tenant-workspace/reports/latest after export completes.</p></div></div></div>
 }
 
 const rootElement = document.getElementById("root");

@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from app.platform_security import current_user, record_audit
 from app.services import platform_jobs
+from app.services.tenant_storage import valid_org_id
 
 router = APIRouter()
 class JobRequest(BaseModel):
@@ -19,6 +20,7 @@ def submit_job(body: JobRequest, request: Request):
     if not org_id:
         org_id = str(body.payload.get("organization_id", "")).strip()
         if not org_id: raise HTTPException(status_code=422, detail="Super admin must provide payload.organization_id.")
+        if not valid_org_id(org_id): raise HTTPException(status_code=422, detail="payload.organization_id is not a valid organisation ID.")
     # Payload is only queued, not executed by this API. A tenant-aware worker must
     # validate referenced uploads and execute allowed job types in a future deployment phase.
     job = platform_jobs.enqueue(org_id, actor["sub"], body.job_type, body.payload)
@@ -31,6 +33,7 @@ def get_jobs(request: Request, limit: int = 50):
     if actor.get("role") == "super_admin":
         org_id = request.query_params.get("organization_id", "").strip()
         if not org_id: raise HTTPException(status_code=422, detail="Super admin must specify organization_id.")
+        if not valid_org_id(org_id): raise HTTPException(status_code=422, detail="organization_id is not a valid organisation ID.")
     else: org_id = actor.get("org")
     if not org_id: return {"items": []}
     return {"items": platform_jobs.list_jobs(org_id, limit)}

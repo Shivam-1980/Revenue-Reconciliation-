@@ -9,9 +9,12 @@ def _read(rel):
 
 
 def test_theme_is_applied_before_first_paint_and_survives_blocked_storage():
+    # V62.6.217: the pre-paint script is an external file (the CSP forbids inline scripts).
     html = _read("index.html")
-    assert 'setAttribute("data-theme"' in html and "eko.ui.theme" in html and "try {" in html
-    assert html.index('setAttribute("data-theme"') < html.index('src="/src/main.jsx"')
+    script = _read("public/theme-init.js")
+    assert 'setAttribute("data-theme"' in script and "eko.ui.theme" in script and "try {" in script
+    assert 'src="/theme-init.js"' in html
+    assert html.index('src="/theme-init.js"') < html.index('src="/src/main.jsx"')
 
 
 def test_header_has_the_light_dark_system_control():

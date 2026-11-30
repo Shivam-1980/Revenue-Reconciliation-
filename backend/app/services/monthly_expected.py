@@ -41,7 +41,7 @@ def calculate_monthly_components(commission: pd.DataFrame, dfs_reconciliation: d
 
     def add(name, amount, status, formula, evidence, source_rows=0, notes=""):
         nonlocal verified, conditional
-        amount = round(float(amount),2) if amount is not None else None
+        amount = round(float(amount),2) if amount is not None and pd.notna(amount) else None
         components.append({"component":name,"amount":amount,"status":status,
                            "formula":formula,"evidence":evidence,"source_rows":int(source_rows),"notes":notes})
         if amount is not None:
@@ -55,11 +55,11 @@ def calculate_monthly_components(commission: pd.DataFrame, dfs_reconciliation: d
     if reconciled_rows is not None and not reconciled_rows.empty and "transaction_type" in reconciled_rows.columns:
         source_cm058 = reconciled_rows[reconciled_rows["transaction_type"].map(_norm).eq(cm058_label)].copy()
         if not source_cm058.empty:
-            expected = pd.to_numeric(source_cm058.get("expected_commission"), errors="coerce")
+            expected = pd.to_numeric(source_cm058.get("expected_commission", pd.Series(float("nan"), index=source_cm058.index)), errors="coerce")
             approved = source_cm058.get("settlement_rule_approved", pd.Series(True, index=source_cm058.index)).astype("boolean").fillna(False)
             complete = bool(expected.notna().all()) and bool(approved.all())
             add("Additional incentive on AEPS cash transactions", expected.sum(min_count=1), "VERIFIED" if complete else "CONDITIONAL",
-                "eligible successful AEPS cash-withdrawal count × ₹1", "Successful transaction source + SBI CM058", int(pd.to_numeric(source_cm058.get("successful_transactions"), errors="coerce").sum()),
+                "eligible successful AEPS cash-withdrawal count × ₹1", "Successful transaction source + SBI CM058", int(pd.to_numeric(source_cm058.get("successful_transactions", pd.Series(0, index=source_cm058.index)), errors="coerce").fillna(0).sum()),
                 "Only AEPS withdrawal subtypes currently included; deposits/fund transfers are not inferred eligible from the supplied rule screenshot.")
     elif cm.transaction_type_norm.eq(cm058_label).any():
         components.append({"component":"Additional incentive on AEPS cash transactions","amount":None,"status":"EVIDENCE REQUIRED",
@@ -85,7 +85,8 @@ def calculate_monthly_components(commission: pd.DataFrame, dfs_reconciliation: d
             expected_by=expected_by_period.groupby(level="csp_id_norm").sum() if isinstance(expected_by_period.index,pd.MultiIndex) else expected_by_period
             if not d.empty:
                 d["actual_commission_numeric"]=pd.to_numeric(d.get("actual_commission",pd.Series(0.0,index=d.index)),errors="coerce").fillna(0.0)
-                actual_by=d.dropna(subset=["base"]).groupby("csp_id_norm").agg(
+                # Amounts are aggregated over ALL BC rows; NaN bases only drop out of the count sum.
+                actual_by=d.groupby("csp_id_norm").agg(
                     actual_count=("base","sum"),
                     actual_amount=("actual_commission_numeric","sum")
                 )

@@ -36,11 +36,14 @@ def transaction_trace(
         tx = tx[tx['transaction_type'].eq(transaction_type.strip().upper())]
     if search:
         q = search.strip().upper()
-        mask = (
-            tx.get('transaction_id', pd.Series('', index=tx.index)).astype(str).str.upper().str.contains(q, na=False)
-            | tx['csp_id'].str.contains(q, na=False)
-            | tx['transaction_type'].str.contains(q, na=False)
-        )
+        try:
+            mask = (
+                tx.get('transaction_id', pd.Series('', index=tx.index)).astype(str).str.upper().str.contains(q, regex=False, na=False)
+                | tx['csp_id'].str.contains(q, regex=False, na=False)
+                | tx['transaction_type'].str.contains(q, regex=False, na=False)
+            )
+        except Exception:
+            raise HTTPException(400, 'The search text could not be used.')
         tx = tx[mask]
     if not status:
         st = tx.get('status', pd.Series('', index=tx.index)).astype(str).str.strip().str.upper()

@@ -9,7 +9,9 @@ from app.services.transaction_processor import get_successful_transactions, load
 from app.services.exception_engine import build_exceptions
 from app.services.upload_metadata import load_metadata
 from app.services.audit_service import create_run_record
-from app.services.reconciliation_cache import signature_from_metadata, read_cached, get_or_compute
+from app.services.reconciliation_cache import signature_from_metadata, read_cached, get_or_compute, file_sha256, clear_cache, clear_audit_artifacts
+import logging
+logger=logging.getLogger(__name__)
 from app.services.time_reconciliation import time_reconciliation
 from app.services.rural_commission import load_rural_master, load_txn_mapping, reconcile_rural_commission, RURAL_MASTER_PATH
 from app.services.result_memo import memo_on_files
@@ -29,7 +31,6 @@ def _signature():
     masters. Use content hashes rather than size/mtime alone to avoid stale results
     when files are replaced while preserving timestamps.
     """
-    import hashlib
     meta = load_metadata()
     sig = signature_from_metadata(meta, TX, CM, RM, GEO)
     data_dir = BASE_DIR / 'data'
@@ -56,14 +57,21 @@ def _signature():
     }
     for key, path in inputs.items():
         if path.exists() and path.is_file():
-            digest_obj = hashlib.sha256()
-            with path.open('rb') as handle:
-                for chunk in iter(lambda: handle.read(1024 * 1024), b''):
-                    digest_obj.update(chunk)
-            digest = digest_obj.hexdigest()
-            sig[key] = digest
+            sig[key] = file_sha256(path)
         else:
             sig[key] = None
+    # Hash of the calculation source files so a code change can never serve a
+    # result computed by older logic (cheap: digests are memoised per file version).
+    svc = BASE_DIR / 'services'
+    engine_parts = []
+    for name in ('reconciliation_engine.py', 'commission_engine.py', 'rate_master.py', 'transaction_processor.py',
+                 'control_population.py', 'exception_engine.py', 'rural_commission.py', 'social_security_rules.py'):
+        fp = svc / name
+        try:
+            engine_parts.append(file_sha256(fp) if fp.is_file() else '')
+        except OSError:
+            engine_parts.append('')
+    sig['engine_source'] = '|'.join(engine_parts)
     for kind in ('transactions', 'commission', 'rate_master', 'csp_geography', 'rural_csp',
                  'social_security_counts', 'passbook_printing_counts', 'dfs_incentive',
                  'women_csp_roster', 'tab_incentive', 'loan_lead_generation', 'expected_commission_rule'):
@@ -88,8 +96,18 @@ def _compute_result():
             geo=cm[['csp_id','channel']].copy()
         if geo is not None and 'channel' in geo.columns:
             geo['csp_id']=geo['csp_id'].astype('string').str.strip().str.upper()
-            geo['channel']=geo['channel'].astype('string').str.strip().str.upper()
-            geo=geo[geo['channel'].isin(['RURAL','URBAN'])].drop_duplicates('csp_id')
+            # Same normalisation convention as the reconciliation engine.
+            geo['channel']=(geo['channel'].astype('string').str.strip().str.upper()
+                            .replace({'SEMI URBAN':'RURAL','SEMI-URBAN':'RURAL','SEMIURBAN':'RURAL','URBAN/METRO':'URBAN','METRO':'URBAN'}))
+            geo=geo[geo['channel'].isin(['RURAL','URBAN'])]
+            # A CSP carrying more than one distinct geography is ambiguous: leave it
+            # blank (engine reports Geography Required) instead of picking by row order.
+            _distinct=geo.groupby('csp_id')['channel'].nunique()
+            _conflict=set(_distinct[_distinct>1].index)
+            if _conflict:
+                logger.warning('Geography conflict for %d CSP(s); left blank (Geography Required).',len(_conflict))
+                geo=geo[~geo['csp_id'].isin(_conflict)]
+            geo=geo.drop_duplicates('csp_id')
             tx['csp_id']=tx['csp_id'].astype('string').str.strip().str.upper()
             tx=tx.merge(geo,on='csp_id',how='left')
     # Supplemental CSP-wise controls are period-bound. A bundled historical
@@ -127,10 +145,15 @@ def _compute_result():
                 'verified_expected_commission':float(pd.to_numeric(audit.get('verified_expected_commission'),errors='coerce').sum(min_count=1) or 0),
                 'provisional_expected_commission':float(pd.to_numeric(audit.get('provisional_expected_commission'),errors='coerce').sum(min_count=1) or 0)
             },indent=2))
+        else:
+            clear_audit_artifacts()
     except Exception:
         # The financial reconciliation result remains authoritative; an audit artifact
         # failure must never turn a valid reconciliation into a false financial error.
-        pass
+        # A stale audit from earlier inputs must not survive, so remove it.
+        logger.exception('Condition audit generation failed')
+        try: clear_audit_artifacts()
+        except Exception: pass
     return result
 
 def _source_quality_errors(meta):
@@ -202,7 +225,19 @@ def load_result(force=False):
     if not force:
         cached=read_cached(sig)
         if cached is not None: return cached
-    result,_=get_or_compute(sig,_compute_result)
+    if force:
+        result,from_cache=get_or_compute(sig,_compute_result,force=True)
+    else:
+        result,from_cache=get_or_compute(sig,_compute_result)
+    if not from_cache:
+        # Inputs changed while computing: the result was built from a mix of old and
+        # new files, so drop what was just cached (and its audit) rather than keep it.
+        try:
+            if _signature()!=sig:
+                logger.warning('Reconciliation inputs changed during computation; discarding cached result.')
+                clear_cache()
+        except Exception:
+            logger.exception('Post-compute signature check failed')
     return result
 
 @router.get('/rural-commission')
@@ -230,7 +265,8 @@ def rural_commission():
         cm=pd.read_csv(CM,low_memory=False) if CM.exists() else pd.DataFrame()
         return _json_safe_rural(reconcile_rural_commission(cm,transaction_month=transaction_month))
     except Exception as exc:
-        return {'available':False,'status':'ERROR','message':str(exc),'summary':{},'rows':[]}
+        logger.exception('Rural commission failed')
+        return {'available':False,'status':'ERROR','message':'Rural commission control failed; see server log.','summary':{},'rows':[]}
 
 def _json_safe_rural(value):
     import math, numpy as np
@@ -334,7 +370,8 @@ def run(request: Request = None):
     except HTTPException as exc:
         month = {'saved': False, 'error': exc.detail}
     except Exception as exc:
-        month = {'saved': False, 'error': f'{type(exc).__name__}: {exc}'}
+        logger.exception('Automatic month archive failed')
+        month = {'saved': False, 'error': 'Automatic month save failed; see server log.'}
     return {'message':'Reconciliation completed','cached_result': cache_hit,'run_id':record['run_id'],'month_saved':month,'total_successful_transactions':source_success_count,
             **population_counts, 'rate_master_configured':RM.exists(),'exception_groups':record['exception_groups'],
             'expected_commission':record['expected_commission'],'actual_commission':record['actual_commission'],'variance':record['variance']}
@@ -498,6 +535,10 @@ def passbook_printing():
     # not infer a new rate from arbitrary payout values; the permanent master is
     # the allow-list. The source is clearly labelled as BC-implied and remains
     # provisional because it is not an independent CSP geography classification.
+    # The inferred rate is informational only: it is shown in its own column and
+    # never fills the rate used for expected commission or flips the row status, so
+    # an unresolved-geography CSP stays GEOGRAPHY_UNRESOLVED.
+    x['inferred_rate_informational'] = pd.NA
     if approved_rates and 'rate' in x.columns:
         for idx, row in x.iterrows():
             if pd.notna(row.get('rate')) or bool(row.get('geography_conflict')):
@@ -506,8 +547,7 @@ def passbook_printing():
                 row.get('actual_commission'), row.get('bc_count'), approved_rates
             )
             if match_rate is not None:
-                x.at[idx, 'rate'] = match_rate
-                x.at[idx, 'rate_source'] = 'BC_PAID_UNIT_RATE_MATCHES_APPROVED_SBI_RATE_PROVISIONAL'
+                x.at[idx, 'inferred_rate_informational'] = match_rate
 
     x['expected_commission_indicative'] = x['source_count'] * x['rate']
     x['count_difference_source_minus_bc']=x['source_count']-x['bc_count']
@@ -545,13 +585,18 @@ def condition_audit(offset:int=0, limit:int=100, status:str|None=None, search:st
     if not AUDIT.exists():
         load_result(force=False)
     if not AUDIT.exists():
+        # Cache may be valid while the derived audit file was invalidated; rebuild once.
+        load_result(force=True)
+    if not AUDIT.exists():
         raise HTTPException(404,'SBI condition audit is not available. Run reconciliation first.')
     df=pd.read_csv(AUDIT,low_memory=False)
     if status:
         df=df[df['condition_status'].astype('string').str.upper().eq(status.upper())]
     if search:
         q=search.strip().upper()
-        mask=df.astype(str).apply(lambda c:c.str.upper().str.contains(q,regex=False,na=False)).any(axis=1)
+        search_cols=[c for c in ('transaction_id','csp_id','transaction_type','join_type','commission_rule_id','rate_status','condition_status','condition_failure') if c in df.columns]
+        if not search_cols: search_cols=list(df.columns[:6])
+        mask=df[search_cols].astype(str).apply(lambda c:c.str.upper().str.contains(q,regex=False,na=False)).any(axis=1)
         df=df[mask]
     total=len(df)
     rows=df.iloc[max(0,offset):max(0,offset)+max(1,min(limit,500))]
@@ -562,6 +607,8 @@ def condition_audit_summary():
     _require_sources()
     if not AUDIT_SUMMARY.exists():
         load_result(force=False)
+    if not AUDIT_SUMMARY.exists():
+        load_result(force=True)
     if not AUDIT_SUMMARY.exists():
         raise HTTPException(404,'SBI condition audit is not available. Run reconciliation first.')
     import json
@@ -605,11 +652,25 @@ def transactions(limit:int=500):
     tx['actual_commission_matching_basis']='CSP + Transaction Type aggregate (BC report has no transaction reference)'
     cols=[c for c in ['transaction_id','csp_id','transaction_type','join_type','transaction_date','amount','expected_commission','verified_expected_commission','commission_rule_id','rate_status','condition_status','actual_commission_matching_basis'] if c in tx.columns]
     return rec(tx[cols].head(max(1,min(limit,5000))) )
+_FORMULA_PREFIXES=('=','+','-','@')
+
+def _csv_safe(value):
+    if isinstance(value,str) and value.startswith(_FORMULA_PREFIXES):
+        return "'"+value
+    return value
+
+def _csv_safe_frame(df):
+    out=df.copy()
+    for col in out.columns:
+        if out[col].dtype==object or str(out[col].dtype).startswith('string'):
+            out[col]=out[col].map(_csv_safe)
+    return out
+
 @router.get('/export')
 def export(format:str=Query('xlsx',pattern='^(xlsx|csv)$')):
     r=load_result()
     if format=='csv':
-        return StreamingResponse(BytesIO(r.to_csv(index=False).encode('utf-8-sig')),media_type='text/csv',headers={'Content-Disposition':'attachment; filename=revenue_reconciliation_report.csv'})
+        return StreamingResponse(BytesIO(_csv_safe_frame(r).to_csv(index=False).encode('utf-8-sig')),media_type='text/csv',headers={'Content-Disposition':'attachment; filename=revenue_reconciliation_report.csv'})
 
     from openpyxl.styles import Font, PatternFill, Alignment
     from openpyxl.utils import get_column_letter
@@ -673,13 +734,16 @@ def export(format:str=Query('xlsx',pattern='^(xlsx|csv)$')):
                 pd.DataFrame([rc.get('summary',{})]).to_excel(w,index=False,sheet_name='Rural_Commission_Summary')
                 load_txn_mapping().to_excel(w,index=False,sheet_name='Rural_TXN_Types')
         except Exception as e:
-            pd.DataFrame([{'error':str(e)}]).to_excel(w,index=False,sheet_name='Rural_Commission_Control')
+            logger.exception('Export: rural commission sheet failed')
+            pd.DataFrame([{'error':'Rural commission sheet unavailable; see server log.'}]).to_excel(w,index=False,sheet_name='Rural_Commission_Control')
 
         if RM.exists():
             try: time_reconciliation(pd.read_csv(TX,low_memory=False),pd.read_csv(CM,low_memory=False),pd.read_csv(RM,low_memory=False),'day',commission_date_granularity=(meta.get('commission') or {}).get('date_granularity') or 'date').to_excel(w,index=False,sheet_name='Daily_Reconciliation')
-            except Exception as e: pd.DataFrame([{'error':str(e)}]).to_excel(w,index=False,sheet_name='Daily_Reconciliation')
+            except Exception as e:
+                logger.exception('Export: daily sheet failed'); pd.DataFrame([{'error':'Daily reconciliation unavailable; see server log.'}]).to_excel(w,index=False,sheet_name='Daily_Reconciliation')
             try: time_reconciliation(pd.read_csv(TX,low_memory=False),pd.read_csv(CM,low_memory=False),pd.read_csv(RM,low_memory=False),'month',commission_date_granularity=(meta.get('commission') or {}).get('date_granularity') or 'date').to_excel(w,index=False,sheet_name='Monthly_Reconciliation')
-            except Exception as e: pd.DataFrame([{'error':str(e)}]).to_excel(w,index=False,sheet_name='Monthly_Reconciliation')
+            except Exception as e:
+                logger.exception('Export: monthly sheet failed'); pd.DataFrame([{'error':'Monthly reconciliation unavailable; see server log.'}]).to_excel(w,index=False,sheet_name='Monthly_Reconciliation')
         source_controls=[]
         for kind,label,path in [('transactions','Transaction',TX),('commission','Commission',CM),('rate_master','Rate Master',RM),('rural_csp','Rural CSP Eligibility',RURAL)]:
             m=meta.get(kind) or {}
@@ -698,6 +762,14 @@ def export(format:str=Query('xlsx',pattern='^(xlsx|csv)$')):
         ], columns=['Source','SHA-256'])
         hashes.to_excel(w,index=False,sheet_name='Source_Integrity')
         for ws in w.book.worksheets:
+            # Neutralise spreadsheet formula injection: text that Excel would
+            # evaluate (leading = + - @) is stored as literal text with a quote prefix.
+            for _row in ws.iter_rows():
+                for _cell in _row:
+                    _v=_cell.value
+                    if isinstance(_v,str) and _v.startswith(_FORMULA_PREFIXES):
+                        _cell.value="'"+_v
+                        _cell.data_type='s'
             ws.freeze_panes='A2'
             ws.auto_filter.ref=ws.dimensions
             for cell in ws[1]:

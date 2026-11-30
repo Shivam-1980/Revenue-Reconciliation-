@@ -22,28 +22,28 @@ def test_actual_loan_lead_payout_mapping_is_explicit_and_period_scoped():
 
 def test_count_matching_does_not_falsely_certify_commission_amount():
     leads = pd.DataFrame([
-        {'period':'2026-08','lead_id':'L1','csp_id':'1A859004','loan_product':'P-SEGMENT GOLD LOAN','status':'Post Sanctioned Documentation','sanction_limit':None,'expected_base_commission':None},
-        {'period':'2026-08','lead_id':'L2','csp_id':'1A859003','loan_product':'P-SEGMENT GOLD LOAN','status':'Post Sanctioned Documentation','sanction_limit':None,'expected_base_commission':None},
-        {'period':'2026-08','lead_id':'L3','csp_id':'1A859003','loan_product':'P-SEGMENT GOLD LOAN','status':'Post Sanctioned Documentation','sanction_limit':None,'expected_base_commission':None},
+        {'period':'2026-08','lead_id':'L1','csp_id':'1A852365','loan_product':'P-SEGMENT GOLD LOAN','status':'Post Sanctioned Documentation','sanction_limit':None,'expected_base_commission':None},
+        {'period':'2026-08','lead_id':'L2','csp_id':'1A852277','loan_product':'P-SEGMENT GOLD LOAN','status':'Post Sanctioned Documentation','sanction_limit':None,'expected_base_commission':None},
+        {'period':'2026-08','lead_id':'L3','csp_id':'1A852277','loan_product':'P-SEGMENT GOLD LOAN','status':'Post Sanctioned Documentation','sanction_limit':None,'expected_base_commission':None},
     ])
     bc = pd.DataFrame([
-        {'csp_id':'1A859004','transaction_type':'P SEGMENT GOLD LOAN LEAD GENERATION','actual_commission':118,'report_base':1},
-        {'csp_id':'1A859003','transaction_type':'P SEGMENT GOLD LOAN LEAD GENERATION','actual_commission':236,'report_base':2},
-        {'csp_id':'1A859002','transaction_type':'P SEGMENT GOLD LOAN LEAD GENERATION','actual_commission':118,'report_base':1},
+        {'csp_id':'1A852365','transaction_type':'P SEGMENT GOLD LOAN LEAD GENERATION','actual_commission':118,'report_base':1},
+        {'csp_id':'1A852277','transaction_type':'P SEGMENT GOLD LOAN LEAD GENERATION','actual_commission':236,'report_base':2},
+        {'csp_id':'1A852187','transaction_type':'P SEGMENT GOLD LOAN LEAD GENERATION','actual_commission':118,'report_base':1},
     ])
     result = build_reconciliation(leads, bc, {'filename':'BC Report - AUG-26.xlsx'})
     assert result['summary']['actual_commission_total'] == 472.0
     by_csp = {r['csp_id']:r for r in result['match_rows']}
-    assert by_csp['1A859004']['status'] == 'COUNT_MATCH_AMOUNT_UNVERIFIED'
-    assert by_csp['1A859003']['status'] == 'COUNT_MATCH_AMOUNT_UNVERIFIED'
-    assert by_csp['1A859002']['status'] == 'ACTUAL_WITHOUT_ELIGIBLE_LEAD'
+    assert by_csp['1A852365']['status'] == 'COUNT_MATCH_AMOUNT_UNVERIFIED'
+    assert by_csp['1A852277']['status'] == 'COUNT_MATCH_AMOUNT_UNVERIFIED'
+    assert by_csp['1A852187']['status'] == 'ACTUAL_WITHOUT_ELIGIBLE_LEAD'
     assert result['status'] == 'PROVISIONAL'
-    assert by_csp['1A859004']['variance'] is None
+    assert by_csp['1A852365']['variance'] is None
 
 
 def test_period_mismatch_does_not_join_actual_commission():
-    leads = pd.DataFrame([{'period':'2026-09','lead_id':'L1','csp_id':'1A859004','loan_product':'P-SEGMENT GOLD LOAN','status':'Post Sanctioned Documentation','sanction_limit':None,'expected_base_commission':None}])
-    bc = pd.DataFrame([{'csp_id':'1A859004','transaction_type':'P SEGMENT GOLD LOAN LEAD GENERATION','actual_commission':118,'report_base':1}])
+    leads = pd.DataFrame([{'period':'2026-09','lead_id':'L1','csp_id':'1A852365','loan_product':'P-SEGMENT GOLD LOAN','status':'Post Sanctioned Documentation','sanction_limit':None,'expected_base_commission':None}])
+    bc = pd.DataFrame([{'csp_id':'1A852365','transaction_type':'P SEGMENT GOLD LOAN LEAD GENERATION','actual_commission':118,'report_base':1}])
     result = build_reconciliation(leads, bc, {'filename':'BC Report - AUG-26.xlsx'})
     assert result['summary']['actual_commission_total'] is None
     assert result['match_rows'][0]['status'] == 'PERIOD_UNVERIFIED'

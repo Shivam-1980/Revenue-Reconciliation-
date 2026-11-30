@@ -28,6 +28,14 @@ r = sub.add_parser("restore"); r.add_argument("file"); r.add_argument("--force",
 k = sub.add_parser("export-key"); k.add_argument("--out", required=True)
 args = parser.parse_args()
 
+
+def _backup_arg(name: str) -> str:
+    """A file the operator typed with a folder (e.g. a path on another drive or in a parent folder) is turned into an absolute path here;
+    a bare name is looked up inside the backup folder by the backup service (which refuses '..' in names)."""
+    candidate = Path(name)
+    return str(candidate.resolve()) if len(candidate.parts) > 1 and candidate.exists() else name
+
+
 try:
     if args.cmd == "export-key":
         out = Path(args.out)
@@ -50,11 +58,11 @@ try:
             print(f"{b['file']}  {b['size_bytes']/1e6:8.1f} MB")
         print(f"({len(backup.list_backups())} backup(s) in {backup.backup_dir()})")
     elif args.cmd == "verify":
-        res = backup.verify_backup(args.file)
+        res = backup.verify_backup(_backup_arg(args.file))
         print(("OK" if res["ok"] else "DAMAGED"), f"- {res['rows']:,} rows, created {res['created_utc']}, engine {res['engine']}", *res["problems"], sep="\n  " if res["problems"] else " ")
         sys.exit(0 if res["ok"] else 1)
     elif args.cmd == "restore":
-        res = backup.restore_backup(args.file, force=args.force)
+        res = backup.restore_backup(_backup_arg(args.file), force=args.force)
         print(f"Restored {res['rows']:,} rows from {res['restored_from']}.")
 except Exception as exc:
     print(f"ERROR: {exc}", file=sys.stderr)

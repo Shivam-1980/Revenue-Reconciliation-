@@ -1,0 +1,6 @@
+# Shell scripts and nginx files run on Linux: they must keep LF line endings even when edited on Windows.
+*.sh text eol=lf
+*.inc text eol=lf
+deploy/nginx/** text eol=lf
+Dockerfile text eol=lf
+docker-compose.yml text eol=lf

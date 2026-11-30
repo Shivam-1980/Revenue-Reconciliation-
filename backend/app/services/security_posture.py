@@ -38,7 +38,7 @@ def _bitlocker_from_shell(drive):
     """'on' | 'off' | None from the Windows shell property System.Volume.BitLockerProtection (1 = on, 0 = off, 2 = suspended)."""
     if os.name != "nt":
         return None
-    out = _powershell(f"(New-Object -ComObject Shell.Application).NameSpace('{drive}\').Self.ExtendedProperty('System.Volume.BitLockerProtection')")
+    out = _powershell(f"(New-Object -ComObject Shell.Application).NameSpace('{drive}\\').Self.ExtendedProperty('System.Volume.BitLockerProtection')")
     return {"1": "on", "0": "off"}.get(out.strip())
 
 
@@ -58,7 +58,9 @@ def backup_is_off_disk(backup_dir, data_dir=None):
     if not backup_dir:
         return False, "no separate backup folder is set"
     text = str(backup_dir)
-    if "onedrive" in text.lower():
+    import re
+    parts = [x.lower() for x in re.split("[" + chr(92) * 2 + "/]+", text) if x]
+    if any(x == "onedrive" or x.startswith("onedrive -") or x.startswith("onedrive-") for x in parts):
         return True, "the folder is inside OneDrive"
     if text.startswith("\\\\"):
         return True, "the folder is on the network"

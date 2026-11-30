@@ -12,6 +12,7 @@ def test_oidc_status_exposes_no_secret_and_reports_no_second_step():
 
 
 def test_oidc_status_identifies_google_for_the_sign_in_button_label(monkeypatch):
+    monkeypatch.delenv("OIDC_ISSUER_URL", raising=False)   # a real backend/.env on this machine may set it
     assert platform_security.oidc_config_status()["provider"] == "sso"   # no OIDC_ISSUER_URL set: generic label
     monkeypatch.setenv("OIDC_ISSUER_URL", "https://accounts.google.com")
     assert platform_security.oidc_config_status()["provider"] == "google"

@@ -165,7 +165,7 @@ flowchart LR
 📦 Revenue-Reconciliation
  ┣ 📂 backend      → API, reconciliation engine, SBI rules, database code, tests
  ┣ 📂 frontend     → Web interface (React + Vite)
- ┣ 📂 docs         → Guides, rule notes and release notes
+ ┣ 📂 docs         → Guides and release notes (docs/history = old audit reports)
  ┣ 📂 tests        → Project-level checks
  ┣ 📂 tools        → Packaging and benchmark scripts
  ┣ 📂 deploy       → Settings for hosted (server) setup
@@ -384,3 +384,13 @@ python -m pytest -q
 ⭐ If you find this project useful, don't forget to star the repository!
 
 </div>
+
+## Running on a server (Docker + nginx)
+The Windows launcher (`start.bat`) is for one PC. For a Linux server there is a ready-made setup: `docker compose up -d --build`
+starts PostgreSQL, the API, a worker, a daily backup job and the web server. Only the web container listens (on `127.0.0.1:8080`);
+the server's own nginx adds https. Read-only mode (`EKO_READ_ONLY=true`), the single-organisation switch and the readiness probe
+(`/ready`) are described in `deploy/RUNBOOK.md` and `docs/IMPLEMENTATION_CHANGELOG_V62_6_217.md`.
+
+Server notes: `POSTGRES_PASSWORD` (use `openssl rand -hex 32`) and `PUBLIC_URL` are mandatory in `.env`. Your server's nginx must overwrite
+`X-Forwarded-For`/`X-Real-IP` with `$remote_addr` (see `deploy/nginx/host-nginx-site.conf`); the stack trusts them only from its own fixed
+network (`172.31.250.0/24`). Reloading the dashboard no longer clears the month; admins use *Clear workspace* in the user menu. Details: `deploy/RUNBOOK.md` section 8.

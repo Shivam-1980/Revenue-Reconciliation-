@@ -10,9 +10,22 @@ from app.services.fast_text import on_unique, stripped_upper
 from app.services.transaction_processor import get_successful_transactions
 from app.services.control_kpi import controlled_reconciliation_kpi,all_source_control_kpi,safe_dfs_headline_controls,rural_control_group_count,all_source_kpi_status,resolved_dfs_headline_controls
 import math
+import re
+import logging
 import numpy as np
 
 router=APIRouter()
+logger=logging.getLogger(__name__)
+
+# One keyword definition for every penalty classification in this module.
+# Prefix match with a word start, so DEFINE/REFINED are not treated as FINE.
+PENALTY_COLUMN_RE=re.compile(r'(?<![a-z])(?:penalty|penalties|penal|fine|fines)(?![a-z])')
+PENALTY_LABEL_RE=re.compile(r'(?<![A-Z])(?:PENAL|FINE|DEDUCTION|INACTIV)')
+
+def _num_sum(series):
+    """Sum of a numeric series; 0.0 when empty or all-NaN (NaN is truthy, so `x or 0.0` does not work)."""
+    value=pd.to_numeric(series,errors='coerce').sum(min_count=1)
+    return 0.0 if pd.isna(value) else float(value)
 
 def _penalty_assessment(cm: pd.DataFrame, tx: pd.DataFrame, meta: dict):
     """Return only penalties that are actually evidenced by the uploaded sources.
@@ -26,8 +39,12 @@ def _penalty_assessment(cm: pd.DataFrame, tx: pd.DataFrame, meta: dict):
     calculable from the current reconciliation sources.
     """
     cols=[str(c) for c in cm.columns]
-    penalty_cols=[c for c in cols if any(k in c.lower() for k in ('penalty','penal','fine'))]
+    penalty_cols=[c for c in cols if PENALTY_COLUMN_RE.search(c.lower())]
     explicit_total=0.0; explicit_rows=0
+    # Sign matters for the final-commission deduction: a positive penalty row is a
+    # charge that still has to be deducted from the BC total; a negative row is
+    # already netted inside the BC total and must not be deducted a second time.
+    positive_total=0.0; negative_total=0.0
     # Prefer explicit numeric penalty fields. If the workbook does not expose
     # such a field, fall back to penalty-labelled transaction rows. Never add both
     # representations because the same deduction can appear in both places.
@@ -36,18 +53,26 @@ def _penalty_assessment(cm: pd.DataFrame, tx: pd.DataFrame, meta: dict):
             vals=pd.to_numeric(cm[c],errors='coerce')
             mask=vals.notna() & vals.ne(0)
             explicit_total += float(vals[mask].abs().sum())
+            positive_total += float(vals[mask & vals.gt(0)].sum())
+            negative_total += float(-vals[mask & vals.lt(0)].sum())
             explicit_rows += int(mask.sum())
     elif 'transaction_type' in cm.columns:
         tt=cm['transaction_type'].astype('string').str.upper()
-        mask=tt.str.contains('PENAL|INACTIV|FINE|DEDUCTION',regex=True,na=False)
+        mask=tt.str.contains(PENALTY_LABEL_RE,na=False)
         vals=pd.to_numeric(cm.get('actual_commission'),errors='coerce')
         if mask.any():
             p=mask & vals.notna() & vals.ne(0)
             explicit_total += float(vals[p].abs().sum())
+            positive_total += float(vals[p & vals.gt(0)].sum())
+            negative_total += float(-vals[p & vals.lt(0)].sum())
             explicit_rows += int(p.sum())
 
     return {
         'amount': round(explicit_total,2) if explicit_rows else None,
+        # Portion still to be deducted from the BC total (positive rows) vs the
+        # portion the BC total already reflects (negative rows).
+        'amount_to_deduct_from_bc_total': round(positive_total,2) if explicit_rows else None,
+        'amount_already_net_in_bc_total': round(negative_total,2) if explicit_rows else None,
         'status': 'Calculated from BC source' if explicit_rows else 'Not calculable from current sources',
         'source': (meta.get('commission') or {}).get('filename') if explicit_rows else 'SBI Commission Master + penalty evidence required',
         'rule': 'CM075 — Inactivity Penalty: ₹1,000 per qualifying CSP/month when the stated 30-day inactivity/onboarding condition is met.',
@@ -141,7 +166,7 @@ def _initial_deposit_conditional_summary_from_transactions(tx: pd.DataFrame):
             'note':'Scenario totals only: KYC/OVD status is absent from the transaction source. These values are not verified payable commission and are excluded from settlement variance/KPIs until account-level evidence identifies the applicable rule.'}
 
 
-def _initial_deposit_conditional_summary():
+def _initial_deposit_conditional_summary(tx_frame=None):
     """Read current uploaded source and expose non-settlement Initial Deposit scenarios."""
     path = Path(__file__).resolve().parents[1] / 'data' / 'transactions' / 'latest_transactions.csv'
     if not path.exists():
@@ -150,6 +175,8 @@ def _initial_deposit_conditional_summary():
                 'conditional_ovd_total':None,'verified_expected_commission':None,
                 'note':'Upload a successful transaction source to calculate Initial Deposit amount slabs.'}
     try:
+        if tx_frame is not None:
+            return _initial_deposit_conditional_summary_from_transactions(tx_frame)
         from app.services.transaction_processor import load_successful_transactions
         return _initial_deposit_conditional_summary_from_transactions(load_successful_transactions(path))
     except Exception as exc:
@@ -295,8 +322,8 @@ def summary():
     account_product_source_gap = (account_opening_bc_present and not account_opening_source_present) or (('INITIAL DEPOSIT' in tx_types) and account_opening_bc_present and not account_opening_source_present) or (rd_stdr_bc_present and not (rd_source_present or stdr_source_present))
     raw_actual=pd.to_numeric(cm.get('actual_commission'),errors='coerce')
     bc_total=float(raw_actual.sum(min_count=1)) if raw_actual.notna().any() else 0.0
-    bc_only=float(pd.to_numeric(r.loc[r.successful_transactions.eq(0),'actual_commission'],errors='coerce').sum(min_count=1) or 0.0)
-    unresolved_activity=float(pd.to_numeric(r.loc[(r.successful_transactions>0)&r.expected_commission.isna(),'actual_commission'],errors='coerce').sum(min_count=1) or 0.0)
+    bc_only=_num_sum(r.loc[r.successful_transactions.eq(0),'actual_commission'])
+    unresolved_activity=_num_sum(r.loc[(r.successful_transactions>0)&r.expected_commission.isna(),'actual_commission'])
 
     meta=load_metadata(); rm=meta.get('rate_master')
     rural_control = {'available': False, 'status': 'RURAL_CSP_SOURCE_REQUIRED', 'summary': {}, 'rows': []}
@@ -318,27 +345,29 @@ def summary():
     # control source and the 95 legacy SSS rows are deliberately replaced in the
     # reconciliation population.
     tx_source_path=Path(__file__).resolve().parents[1] / 'data' / 'transactions' / 'latest_transactions.csv'
+    source_success_frame=None
     try:
         from app.services.transaction_processor import get_successful_transactions, load_successful_transactions
         source_success=load_successful_transactions(tx_source_path)
+        source_success_frame=source_success      # read once; reused below (rural month, Initial Deposit control)
         source_success_amount=pd.to_numeric(source_success.get('amount'),errors='coerce').sum(min_count=1)
         eligible=int(len(source_success))
         source_transaction_amount=float(source_success_amount) if pd.notna(source_success_amount) else 0.0
     except Exception:
         eligible=int(base_tx.successful_transactions.sum())
-        source_transaction_amount=float(pd.to_numeric(base_tx.transaction_amount,errors='coerce').sum(min_count=1) or 0.0)
+        source_transaction_amount=_num_sum(base_tx.transaction_amount)
     try:
         rural_tx_month = None
-        if tx_source_path.exists():
-            from app.services.transaction_processor import load_successful_transactions
-            rural_tx = load_successful_transactions(tx_source_path)
+        if source_success_frame is not None:
+            rural_tx = source_success_frame
             if 'transaction_date' in rural_tx.columns:
                 d = parse_date_series(rural_tx['transaction_date']).dropna()
                 months = d.dt.to_period('M').astype(str).unique().tolist()
                 rural_tx_month = months[0] if len(months) == 1 else None
         rural_control = reconcile_rural_commission(cm, transaction_month=rural_tx_month, rural_master=load_rural_master(), txn_mapping=load_txn_mapping())
     except Exception as exc:
-        rural_control = {'available': False, 'status': 'ERROR', 'message': str(exc), 'summary': {}, 'rows': []}
+        logger.exception('Rural commission control failed in dashboard summary')
+        rural_control = {'available': False, 'status': 'ERROR', 'message': 'Rural commission control failed; see server log.', 'summary': {}, 'rows': []}
 
     from app.services.control_population import summarize_control_population
     population_counts=summarize_control_population(tx)
@@ -681,7 +710,9 @@ def summary():
     # only a verified/evidenced monthly penalty. Never guess a penalty amount.
     final_commission = None
     if penalty.get('is_verified') and penalty.get('amount') is not None:
-        final_commission = round(float(bc_total) - float(penalty['amount']), 2)
+        # Only positive penalty rows are still to be deducted; negative rows are
+        # already netted inside bc_total (subtracting them again double-counts).
+        final_commission = round(float(bc_total) - float(penalty.get('amount_to_deduct_from_bc_total') or 0.0), 2)
     bc_internal=source_controls.get('bc_workbook_internal_controls') or {}
 
     # ------------------------------------------------------------------
@@ -700,10 +731,12 @@ def summary():
         _prod = _prod[_prod['transaction_type'].notna() & _prod['actual_commission'].notna()].copy()
         if not _prod.empty:
             _grouped = _prod.groupby('transaction_type', dropna=False)['actual_commission'].sum().reset_index()
-            _grouped['is_penalty'] = _grouped['transaction_type'].str.contains('PENAL|FINE|DEDUCTION', regex=True, na=False)
+            _grouped['is_penalty'] = _grouped['transaction_type'].str.contains(PENALTY_LABEL_RE, na=False)
             _grouped = _grouped.sort_values(['is_penalty','actual_commission'], ascending=[True,False]).reset_index(drop=True)
             _gross = float(_grouped['actual_commission'].sum())
-            _penalty_product = float(_grouped.loc[_grouped['is_penalty'],'actual_commission'].sum())
+            _penalty_product = float(_grouped.loc[_grouped['is_penalty'] & _grouped['actual_commission'].gt(0),'actual_commission'].sum())
+            # Negative penalty rows are already netted inside the gross total.
+            _penalty_negative = float(_grouped.loc[_grouped['is_penalty'] & _grouped['actual_commission'].lt(0),'actual_commission'].sum())
             _net_product = _gross - _penalty_product
             for _, _row in _grouped.iterrows():
                 _value = float(_row['actual_commission'])
@@ -714,8 +747,8 @@ def summary():
                     'is_penalty': bool(_row['is_penalty']),
                 })
             product_commission_total = round(_net_product,2)
-            product_commission_gross = round(_gross,2)
-            product_commission_penalty = round(_penalty_product,2)
+            product_commission_gross = round(_gross - _penalty_negative,2)
+            product_commission_penalty = round(_penalty_product - _penalty_negative,2)
         else:
             product_commission_total = product_commission_gross = product_commission_penalty = None
     else:
@@ -733,6 +766,7 @@ def summary():
     count_rows['report_base_num'] = _rb.loc[count_rows.index]
     count_rows['count_variance_num'] = _cv.loc[count_rows.index]
     count_rows['is_exact_count_match'] = exact_mask.loc[count_rows.index]
+    count_rows['is_count_mismatch'] = mismatch_mask.loc[count_rows.index]
     exact_count_rows = count_rows[count_rows['is_exact_count_match']].copy()
     mismatch_count_rows = count_rows[~count_rows['is_exact_count_match']].copy()
     comparable_count_rows = count_rows.copy()  # full successful-source control population
@@ -747,7 +781,7 @@ def summary():
             successful_transactions=('successful_transactions','sum'),
             bc_report_transactions=('report_base_num', lambda x: x.sum(min_count=1)),
             comparable_groups=('report_base_num', lambda x: int(x.notna().sum())),
-            mismatch_groups=('count_variance_num', lambda x: int(x.notna().sum() and (x.fillna(0).abs() > 1e-9).sum())),
+            mismatch_groups=('is_count_mismatch', 'sum'),
             missing_bc_groups=('report_base_num', lambda x: int(x.isna().sum())),
         ).reset_index()
         g['count_difference']=g['successful_transactions']-g['bc_report_transactions']
@@ -786,7 +820,7 @@ def summary():
         'interpretation':'Only BC rows classified as TRANSACTION_COUNT are count-comparable. Average balance, incentive, reimbursement, penalty and unclassified BC categories are not treated as transaction counts. The dashboard reports source differences; it never forces BC counts to equal successful counts.'
     }
 
-    initial_deposit_control = _initial_deposit_conditional_summary()
+    initial_deposit_control = _initial_deposit_conditional_summary(source_success_frame)
     payload={
       'initial_deposit_conditional_calculation': initial_deposit_control,
       'successful_transactions':eligible,

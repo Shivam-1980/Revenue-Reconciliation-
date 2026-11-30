@@ -5,7 +5,7 @@ for current-period calculations. A successful rerun of the same period replaces
 that period's snapshot; clearing current uploads never deletes history.
 """
 from __future__ import annotations
-import json, re
+import json, logging, re, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -13,9 +13,14 @@ from fastapi import APIRouter, HTTPException, Request
 from app.services.upload_metadata import load_metadata
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parents[1]
 HISTORY_DIR = BASE_DIR / "data" / "reconciliation_history"
-PERIOD_RE = re.compile(r"^\d{4}-\d{2}(?:_to_\d{4}-\d{2})?$")
+_MM = r"(?:0[1-9]|1[0-2])"
+PERIOD_RE = re.compile(rf"^\d{{4}}-{_MM}(?:_to_\d{{4}}-{_MM})?$")
+_YM_RE = re.compile(rf"^\d{{4}}-{_MM}$")
+_ISO_DATE_RE = re.compile(rf"^\d{{4}}-{_MM}-(?:0[1-9]|[12]\d|3[01])$")
+INDEX_DIR = HISTORY_DIR / "_index"
 
 
 def _period_key(meta: dict, transaction_csv: Path | None = None) -> tuple[str, str]:
@@ -24,19 +29,24 @@ def _period_key(meta: dict, transaction_csv: Path | None = None) -> tuple[str, s
     raw_end = str(tx.get("period_end") or "")[:10]
     # Some source layouts do not expose dates to the upload metadata parser. In
     # that case, derive the period from the normalized current transaction CSV.
-    if not (re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_start) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_end)) and transaction_csv and transaction_csv.is_file():
+    if not (_ISO_DATE_RE.fullmatch(raw_start) and _ISO_DATE_RE.fullmatch(raw_end)) and transaction_csv and transaction_csv.is_file():
         try:
             import pandas as pd
             frame = pd.read_csv(transaction_csv, low_memory=False)
             date_col = next((c for c in frame.columns if str(c).strip().lower() in {"transaction_date", "transaction date", "txn_date", "date"}), None)
             if date_col:
-                dates = pd.to_datetime(frame[date_col], errors="coerce", dayfirst=False).dropna()
+                # ISO first (unambiguous); otherwise the project's own date parser, which
+                # applies the same day/month convention as the reconciliation itself.
+                dates = pd.to_datetime(frame[date_col], errors="coerce", format="ISO8601").dropna()
+                if dates.empty:
+                    from app.services.number_parser import parse_date_series
+                    dates = parse_date_series(frame[date_col]).dropna()
                 if not dates.empty:
                     raw_start, raw_end = dates.min().date().isoformat(), dates.max().date().isoformat()
         except Exception:
-            pass
+            logger.exception("Could not derive history period from transaction CSV")
     start, end = raw_start[:7], raw_end[:7]
-    if not re.fullmatch(r"\d{4}-\d{2}", start) or not re.fullmatch(r"\d{4}-\d{2}", end):
+    if not _YM_RE.fullmatch(start) or not _YM_RE.fullmatch(end):
         # Infer only when the uploaded filename explicitly contains a month/year.
         filename = str(tx.get("filename") or "")
         match = re.search(r"(?i)(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)[ _-]*(\d{2}|20\d{2})", filename)
@@ -112,7 +122,7 @@ def _legacy_audit_rows() -> list[dict]:
     for run in runs:  # list_runs returns newest first
         start = str(run.get("transaction_period_start") or "")[:10]
         end = str(run.get("transaction_period_end") or start)[:10]
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", start) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", end):
+        if _ISO_DATE_RE.fullmatch(start) and _ISO_DATE_RE.fullmatch(end):
             sm, em = start[:7], end[:7]
             key = sm if sm == em else f"{sm}_to_{em}"
             label = sm if sm == em else f"{sm} to {em}"
@@ -216,9 +226,13 @@ def archive_current_reconciliation(request: Request = None):
         })
         HISTORY_DIR.mkdir(parents=True, exist_ok=True)
         target = HISTORY_DIR / f"{key}.json"
-        temp = target.with_suffix(".json.tmp")
-        temp.write_text(json.dumps(snapshot, ensure_ascii=False, allow_nan=False), encoding="utf-8")
-        temp.replace(target)
+        temp = target.with_name(f"{key}.{uuid.uuid4().hex}.tmp")
+        try:
+            temp.write_text(json.dumps(snapshot, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+            temp.replace(target)
+        finally:
+            temp.unlink(missing_ok=True)
+        _write_index(key, snapshot)
         # Keep the month's uploaded source files in the database so it never has to be uploaded again.
         from app.services import period_store
         actor = getattr(getattr(request, "state", None), "principal", None) or {}
@@ -226,12 +240,55 @@ def archive_current_reconciliation(request: Request = None):
             stored = period_store.save_period(key, label, actor.get("email") or actor.get("sub"))
             sources_saved, sources_error = True, None
         except Exception as exc:
-            stored, sources_saved, sources_error = None, False, f"{type(exc).__name__}: {exc}"
+            logger.exception("Could not store month sources in database")
+            stored, sources_saved, sources_error = None, False, "Month sources could not be saved to the database; see server log."
         return {"saved": True, "period_key": key, "period_label": label, "saved_at": snapshot["saved_at"],
                 "sources_saved_to_database": sources_saved, "sources": stored, "sources_error": sources_error}
     except HTTPException: raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Could not save completed reconciliation history: {type(exc).__name__}: {exc}")
+        logger.exception("Could not save completed reconciliation history")
+        raise HTTPException(status_code=500, detail="Could not save completed reconciliation history; see server log.")
+
+
+def _index_row(snap: dict, stem: str) -> dict:
+    summary = snap.get("summary") or {}
+    key = snap.get("period_key", stem)
+    return {"period_key": key, "period_label": snap.get("period_label", stem),
+            "saved_at": snap.get("saved_at"), "source_filenames": snap.get("source_filenames", {}),
+            "successful_transactions": summary.get("total_successful_transactions", summary.get("successful_transactions")),
+            "expected_commission": summary.get("expected_commission_comparable", summary.get("verified_expected_commission", summary.get("expected_commission"))),
+            "actual_commission": summary.get("actual_comparable_commission", summary.get("actual_commission")),
+            "variance": summary.get("comparable_variance", summary.get("variance")),
+            "detail_level": _snapshot_detail_level(snap),
+            "detail_counts": snap.get("detail_counts", {}),
+            "legacy_audit_summary_only": _snapshot_detail_level(snap) == "summary_only"}
+
+
+def _write_index(key: str, snap: dict) -> None:
+    """Small sidecar so the history list never has to parse full snapshots."""
+    try:
+        INDEX_DIR.mkdir(parents=True, exist_ok=True)
+        target = INDEX_DIR / f"{key}.json"
+        temp = INDEX_DIR / f"{key}.{uuid.uuid4().hex}.tmp"
+        try:
+            temp.write_text(json.dumps(_safe(_index_row(snap, key)), ensure_ascii=False, allow_nan=False), encoding="utf-8")
+            temp.replace(target)
+        finally:
+            temp.unlink(missing_ok=True)
+    except Exception:
+        logger.exception("Could not write history index for %s", key)
+
+
+def _read_index_row(path: Path):
+    idx = INDEX_DIR / f"{path.stem}.json"
+    try:
+        if idx.is_file() and idx.stat().st_mtime_ns >= path.stat().st_mtime_ns:
+            return json.loads(idx.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    snap = json.loads(path.read_text(encoding="utf-8"))
+    _write_index(path.stem, snap)       # backfill for snapshots saved before the index existed
+    return _index_row(snap, path.stem)
 
 
 @router.get("")
@@ -240,18 +297,8 @@ def list_reconciliation_history():
     rows = {}
     for path in HISTORY_DIR.glob("*.json"):
         try:
-            snap = json.loads(path.read_text(encoding="utf-8"))
-            summary = snap.get("summary") or {}
-            key = snap.get("period_key", path.stem)
-            rows[key] = {"period_key": key, "period_label": snap.get("period_label", path.stem),
-                         "saved_at": snap.get("saved_at"), "source_filenames": snap.get("source_filenames", {}),
-                         "successful_transactions": summary.get("total_successful_transactions", summary.get("successful_transactions")),
-                         "expected_commission": summary.get("expected_commission_comparable", summary.get("verified_expected_commission", summary.get("expected_commission"))),
-                         "actual_commission": summary.get("actual_comparable_commission", summary.get("actual_commission")),
-                         "variance": summary.get("comparable_variance", summary.get("variance")),
-                         "detail_level": _snapshot_detail_level(snap),
-                         "detail_counts": snap.get("detail_counts", {}),
-                         "legacy_audit_summary_only": _snapshot_detail_level(snap) == "summary_only"}
+            row = _read_index_row(path)
+            rows[row.get("period_key", path.stem)] = row
         except Exception:
             continue
     # Show earlier runs in the selector even when they were saved before snapshot support.
@@ -273,15 +320,44 @@ def list_reconciliation_history():
 
 
 @router.post("/{period_key}/restore")
-def restore_saved_month(period_key: str):
-    """Put a saved month's uploaded source files back into the workspace (no re-upload needed)."""
+def restore_saved_month(period_key: str, request: Request = None):
+    """Put a saved month's uploaded source files back into the workspace (no re-upload needed).
+
+    Overwrites the whole current workspace, so it is limited to administrators.
+    """
+    if request is not None:
+        from app.platform_security import current_user
+        actor = current_user(request)
+        if actor.get("via") != "api_key" and actor.get("role") not in {"super_admin", "org_admin"}:
+            raise HTTPException(status_code=403, detail="Only administrators can restore a saved month.")
+    if not PERIOD_RE.fullmatch(period_key):
+        raise HTTPException(status_code=400, detail="Invalid period key.")
     from app.services import period_store
-    try:
-        result = period_store.restore_period(period_key)
-    except KeyError:
-        raise HTTPException(status_code=404, detail=f"No saved source files for {period_key}. Only months reconciled with V62.6.211 or later can be restored.")
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    with period_store.WORKSPACE_LOCK:
+        # Never destroy un-saved current work: persist the current workspace first.
+        current_key = current_label = None
+        try:
+            from app.api.reconciliation import TX
+            current_key, current_label = _period_key(load_metadata(), TX)
+        except HTTPException:
+            current_key = None
+        except Exception:
+            logger.exception("Could not determine current period before restore")
+            current_key = None
+        if current_key is not None:
+            try:
+                period_store.save_period_if_changed(current_key, current_label)
+            except Exception:
+                logger.exception("Could not save current workspace before restore")
+                raise HTTPException(status_code=409, detail="The current workspace could not be saved before restore; restore cancelled.")
+        elif period_store.workspace_has_core_sources():
+            raise HTTPException(status_code=409, detail="The current workspace period cannot be determined, so it cannot be saved first; restore cancelled to avoid losing it.")
+        try:
+            result = period_store.restore_period(period_key)
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"No saved source files for {period_key}. Only months reconciled with V62.6.211 or later can be restored.")
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
     return {"restored": True, **result,
             "message": f"{result['period_label']} sources restored. Run reconciliation to recalculate with the current approved SBI rules."}
 

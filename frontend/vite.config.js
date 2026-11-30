@@ -17,4 +17,5 @@ const https = flag("EKO_HTTPS") && fs.existsSync(path.join(certDir, "eko-local.c
   ? { cert: fs.readFileSync(path.join(certDir, "eko-local.crt")), key: fs.readFileSync(path.join(certDir, "eko-local.key")) }
   : undefined;
 
-export default defineConfig({ server: { https } });
+// es2019 + safari14: older Safari lacks regex lookbehind, ?? etc.; esbuild transpiles the syntax down.
+export default defineConfig({ server: { https }, build: { target: ["es2019", "safari14"] } });

@@ -1,21 +1,64 @@
-import json, uuid
+import json, os, shutil, threading, uuid
 from pathlib import Path
 from datetime import datetime, timezone
 BASE_DIR=Path(__file__).resolve().parents[1]; META=BASE_DIR/'data'/'upload_metadata.json'
 
 def _default(): return {'transactions':None,'commission':None,'rate_master':None,'csp_geography':None,'rural_csp':None,'social_security_counts':None,'passbook_printing_counts':None,'dfs_incentive':None,'women_csp_roster':None,'tab_incentive':None,'loan_lead_generation':None,'expected_commission_rule':None,'active_batch_id':None,'upload_attempt_errors':{}}
-def load_metadata():
+_LOCK=threading.RLock()          # serialises every read-modify-write of the metadata file within this process
+_KEYS=('transactions','commission','rate_master','csp_geography','rural_csp','social_security_counts','passbook_printing_counts','dfs_incentive','women_csp_roster','tab_incentive','loan_lead_generation','expected_commission_rule')
+_backed_up=set()
+
+class MetadataCorrupt(RuntimeError):
+    """upload_metadata.json exists but cannot be parsed; it is kept (backed up) and never overwritten with defaults."""
+
+def _backup_corrupt():
+    try:
+        stamp=(META.stat().st_mtime_ns,META.stat().st_size)
+        if stamp in _backed_up: return
+        _backed_up.add(stamp)
+        shutil.copy2(META,META.with_name(META.name+'.corrupt-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')))
+    except Exception: pass
+
+def _load_strict():
     if not META.exists(): return _default()
     try:
         data=json.loads(META.read_text(encoding='utf-8'))
-        for k in ('transactions','commission','rate_master','csp_geography','rural_csp','social_security_counts','passbook_printing_counts','dfs_incentive','women_csp_roster','tab_incentive','loan_lead_generation','expected_commission_rule'): data.setdefault(k,None)
-        data.setdefault('active_batch_id',None); data.setdefault('upload_attempt_errors',{}); return data
-    except Exception: return _default()
+        if not isinstance(data,dict): raise ValueError('metadata root is not an object')
+    except Exception as exc:
+        _backup_corrupt()
+        raise MetadataCorrupt(f'upload_metadata.json is unreadable ({type(exc).__name__}); a backup copy was kept and the file was not overwritten. Repair or remove it.') from exc
+    for k in _KEYS: data.setdefault(k,None)
+    data.setdefault('active_batch_id',None); data.setdefault('upload_attempt_errors',{})
+    return data
+
+def load_metadata():
+    # Readers keep working on a corrupt file (defaults, nothing is written); writers use _load_strict and refuse.
+    try: return _load_strict()
+    except MetadataCorrupt: return _default()
 
 def _write(data):
-    META.parent.mkdir(parents=True,exist_ok=True); META.write_text(json.dumps(data,indent=2),encoding='utf-8'); return data
+    """Atomic: write a temp file in the same directory, then os.replace it over the real file."""
+    META.parent.mkdir(parents=True,exist_ok=True)
+    tmp=META.with_name(f'{META.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+    try:
+        tmp.write_text(json.dumps(data,indent=2),encoding='utf-8')
+        os.replace(tmp,META)
+    finally:
+        try: tmp.unlink()
+        except FileNotFoundError: pass
+        except OSError: pass
+    return data
+
+def set_metadata_key(key, value):
+    """Locked read-modify-write of one top-level key."""
+    with _LOCK:
+        data=_load_strict(); data[key]=value; return _write(data)
 
 def prepare_source_upload(kind, sha256=None):
+    with _LOCK:
+        return _prepare_source_upload(kind, sha256)
+
+def _prepare_source_upload(kind, sha256=None):
     """Prepare a source upload while keeping a multi-file period batch coherent.
 
     Replacing either the transaction file or BC commission file starts a new batch
@@ -26,7 +69,7 @@ def prepare_source_upload(kind, sha256=None):
     supplements are retained as evidence but the reconciliation engine filters them
     by the transaction month.
     """
-    data=load_metadata()
+    data=_load_strict()
     existing=data.get(kind) or {}
     other_kind='commission' if kind=='transactions' else 'transactions'
     other=data.get(other_kind) or {}
@@ -56,7 +99,8 @@ def prepare_source_upload(kind, sha256=None):
     return _write(data)
 
 def save_source(kind, filename, sheet_name, rows, period_start=None, period_end=None, extra=None, sha256=None):
-    data=load_metadata(); batch=data.get('active_batch_id') or uuid.uuid4().hex
+  with _LOCK:
+    data=_load_strict(); batch=data.get('active_batch_id') or uuid.uuid4().hex
     item={'filename':filename,'sheet_name':sheet_name,'rows':int(rows),'uploaded_at':datetime.now(timezone.utc).isoformat(),
           'period_start':period_start,'period_end':period_end,'batch_id':batch,'sha256':sha256}
     if extra: item.update(extra)
@@ -67,7 +111,8 @@ def save_source(kind, filename, sheet_name, rows, period_start=None, period_end=
     return _write(data)
 
 def clear_source(kind):
-    data=load_metadata(); data[kind]=None; return _write(data)
+    with _LOCK:
+        data=_load_strict(); data[kind]=None; return _write(data)
 
 
 def period_from_series(series):
@@ -86,18 +131,20 @@ def record_upload_failure(kind, filename, message):
     The previous bytes remain available for diagnosis, but reconciliation status must
     block until a successful upload resolves this attempt so stale data cannot be used silently.
     """
-    data=load_metadata()
-    attempts=data.setdefault('upload_attempt_errors',{})
-    attempts[kind]={
-        'filename':str(filename or ''),
-        'message':str(message or 'Upload failed validation.'),
-        'attempted_at':datetime.now(timezone.utc).isoformat(),
-    }
-    return _write(data)
+    with _LOCK:
+        data=_load_strict()
+        attempts=data.setdefault('upload_attempt_errors',{})
+        attempts[kind]={
+            'filename':str(filename or ''),
+            'message':str(message or 'Upload failed validation.'),
+            'attempted_at':datetime.now(timezone.utc).isoformat(),
+        }
+        return _write(data)
 
 
 def clear_upload_failure(kind):
-    data=load_metadata()
-    attempts=data.setdefault('upload_attempt_errors',{})
-    attempts.pop(kind, None)
-    return _write(data)
+    with _LOCK:
+        data=_load_strict()
+        attempts=data.setdefault('upload_attempt_errors',{})
+        attempts.pop(kind, None)
+        return _write(data)

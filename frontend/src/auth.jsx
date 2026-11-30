@@ -12,9 +12,18 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 export function installAuthFetch(apiBase) {
   if (window.__ekoAuthFetchInstalled) return;
   const nativeFetch = window.fetch.bind(window);
+  let apiOrigin = window.location.origin;
+  try { apiOrigin = new URL(apiBase || "", window.location.href).origin; } catch (_) { /* keep page origin */ }
   window.fetch = async (input, init = {}) => {
-    const url = typeof input === "string" ? input : input?.url;
-    if (!url || !url.startsWith(apiBase)) return nativeFetch(input, init);
+    // input may be a string, a URL object or a Request: resolve it to an absolute URL and compare ORIGINS
+    // (a plain startsWith() test would also match https://api.example.com.evil.test).
+    let parsed = null;
+    try {
+      const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url;
+      if (raw) parsed = new URL(raw, window.location.href);
+    } catch (_) { parsed = null; }
+    if (!parsed || parsed.origin !== apiOrigin || !parsed.pathname.includes("/api/")) return nativeFetch(input, init);
+    const url = parsed.href;
     const method = String(init.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
     const headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
     if (!SAFE_METHODS.has(method) && csrfToken && !headers.has("X-CSRF-Token")) headers.set("X-CSRF-Token", csrfToken);
@@ -138,7 +147,7 @@ function LoginScreen({ apiBase, notice, ssoError, onSignedIn }) {
       setPassword("");
       onSignedIn(d.user, d.csrf_token);
     } catch (err) {
-      setError(/failed to fetch/i.test(err.message) ? "The reconciliation service is not reachable. Make sure start.bat is running." : err.message);
+      setError(/failed to fetch/i.test(err.message) ? (apiBase ? "The reconciliation service is not reachable. Make sure start.bat is running." : "The reconciliation service is not reachable. Please try again shortly or contact your administrator.") : err.message);
     } finally { setBusy(false); }
   };
 

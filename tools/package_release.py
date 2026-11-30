@@ -35,6 +35,10 @@ def is_excluded(rel: Path) -> bool:
         return True
     if rel.name in EXCLUDED_FILE_NAMES or rel.suffix.lower() in EXCLUDED_SUFFIXES:
         return True
+    if rel.name.startswith(".env") and not rel.name.endswith(".example"):   # .env, .env.local, .env.production ...
+        return True
+    if rel.parts[:2] == ("backend", "data"):         # secrets, tenant files, certificates: never ship
+        return True
     if rel.name.startswith("~$"):                    # Office lock files of documents someone has open
         return True
     try:
@@ -47,12 +51,15 @@ def is_excluded(rel: Path) -> bool:
     # permanent rule workbook are rebuilt/preserved by reset_initial_data.py.
     if data_rel.name.startswith("latest_") and data_rel.parts[0] not in {"rate_master", "expected_commission_rule"}:
         return True
-    # upload_metadata.json is a clean template; startup has failed without it before.
+    # upload_metadata.json must exist in a release (startup has failed without it), but build() writes the clean
+    # upload_metadata.template.json into it, never this machine's live state.
     return data_rel.name in {"reconciliation_cache.csv", "reconciliation_cache_meta.json"}
 
 
 def release_files(root: Path = ROOT):
     for path in sorted(root.rglob("*")):
+        if path.is_symlink():                        # a link could point at files outside the project
+            continue
         if path.is_file():
             rel = path.relative_to(root)
             if not is_excluded(rel):
@@ -64,7 +71,12 @@ def build(output_dir: Path, root_name: str = ROOT.name) -> Path:
     target = output_dir / f"{root_name}.zip"
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zf:
         for rel in release_files():
-            zf.write(ROOT / rel, (Path(root_name) / rel).as_posix())
+            source = ROOT / rel
+            if rel == DATA_ROOT / "upload_metadata.json":
+                # The live file records this machine's last uploads (file names, row counts, hashes).
+                # A release always ships the clean template instead.
+                source = ROOT / DATA_ROOT / "upload_metadata.template.json"
+            zf.write(source, (Path(root_name) / rel).as_posix())
     with zipfile.ZipFile(target) as zf:
         bad = zf.testzip()
         if bad:

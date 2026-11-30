@@ -8,6 +8,10 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 STORAGE_ROOT = Path(os.getenv("TENANT_STORAGE_ROOT", str(BACKEND_DIR / "data" / "tenants"))).resolve()
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
 
+def valid_org_id(organization_id) -> bool:
+    return bool(_ID_RE.fullmatch(str(organization_id or "").strip()))
+
+
 def workspace_dir(organization_id: str) -> Path:
     org = str(organization_id or "").strip()
     if not _ID_RE.fullmatch(org):

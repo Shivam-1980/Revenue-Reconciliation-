@@ -14,6 +14,7 @@ Row data is bulk-loaded with PostgreSQL COPY (executemany on SQLite).
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import math
@@ -24,9 +25,10 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import pandas as pd
-from sqlalchemy import and_, delete, insert, select, update
+from sqlalchemy import and_, delete, func, insert, select, update
 
 from app import crypto_store, database
+from app.services.number_parser import normalize_numeric_text
 from app.db_schema import (db_sync_log, recon_history_snapshots, recon_result_rows, recon_runs, src_commission_rows,
                            src_generic_rows, src_transaction_rows, src_uploads)
 
@@ -82,23 +84,56 @@ def _text(v):
     if v is None or (isinstance(v, float) and math.isnan(v)):
         return None
     s = str(v).strip()
-    return s if s and s.lower() not in {"nan", "none", "null", "<na>", "nat"} else None
+    # Only pandas' own missing-value spellings become NULL; a real value such as the name "None" or "Null" is kept.
+    return s if s and s.lower() not in {"nan", "<na>", "nat"} else None
+
+
+_MONEY_LIMIT = Decimal(10) ** 14        # src_* money columns are NUMERIC(18,4); a larger value is stored as NULL (raw text kept)
+_INT_LIMIT = 2 ** 31
+
+
+def _decimals(series: pd.Series) -> list:
+    """Parse a text column with the same rules as parse_numeric_series (Rs / INR / (500) / commas / CR-DR), exactly:
+    each value goes text -> Decimal with no float in between. A bad, non-finite or overflowing value becomes None
+    (stored as NULL) and never fails the month."""
+    text, flip = normalize_numeric_text(series)
+    out = []
+    for t, f in zip(text.tolist(), flip.tolist()):
+        if t is None or t is pd.NA:
+            out.append(None)
+            continue
+        try:
+            d = Decimal(t)
+        except (InvalidOperation, ValueError):
+            out.append(None)
+            continue
+        if not d.is_finite() or abs(d) >= _MONEY_LIMIT:
+            out.append(None)
+            continue
+        out.append(-abs(d) if f else d)
+    return out
 
 
 def _num(v):
     s = _text(v)
     if s is None:
         return None
-    try:
-        d = Decimal(s.replace(",", ""))
-    except InvalidOperation:
-        return None
-    return d if d.is_finite() else None
+    return _decimals(pd.Series([s], dtype="string"))[0]
 
 
 def _int(v):
     d = _num(v)
-    return int(d) if d is not None else None
+    return int(d) if d is not None and abs(d) < _INT_LIMIT else None
+
+
+def _raw_number_note(values: list, parsed: list, column: str, extra_list: list) -> None:
+    """Keep the original text of a numeric value in ``extra`` whenever the stored number is NULL or differs from plain text."""
+    for i, (raw, d) in enumerate(zip(values, parsed)):
+        t = _text(raw)
+        if t is None:
+            continue
+        if d is None or t != str(d):
+            extra_list[i][f"{column}_raw"] = t
 
 
 def _bool(v):
@@ -126,6 +161,14 @@ def _read(path: Path) -> pd.DataFrame:
     return pd.read_csv(path, dtype=str, keep_default_na=False, low_memory=False)
 
 
+def _read_bytes(data: bytes) -> pd.DataFrame:
+    return pd.read_csv(io.BytesIO(data), dtype=str, keep_default_na=False, low_memory=False)
+
+
+def _row_table(kind: str):
+    return src_transaction_rows if kind == "transactions" else src_commission_rows if kind == "commission" else src_generic_rows
+
+
 def _bulk_insert(conn, table, columns, rows):
     """COPY on PostgreSQL (fast path), executemany elsewhere. ``rows`` are tuples in column order."""
     if not rows:
@@ -143,18 +186,29 @@ def _bulk_insert(conn, table, columns, rows):
 
 def _source_rows(kind: str, upload_id: str, df: pd.DataFrame):
     records = df.to_dict("records")
+
+    def col(name):
+        return df[name] if name in df.columns else pd.Series([None] * len(df), dtype="object")
+
     if kind == "transactions":
         cols = ("upload_id", "row_no") + TX_COLUMNS + ("extra",)
+        amounts = _decimals(col("amount"))
+        extras = [{k: v for k, v in r.items() if k not in TX_COLUMNS} for r in records]
+        _raw_number_note(col("amount").tolist(), amounts, "amount", extras)
         return src_transaction_rows, cols, [
             (upload_id, i, _text(r.get("transaction_id")), _text(r.get("csp_id")), _text(r.get("transaction_type")),
-             _num(r.get("amount")), _text(r.get("transaction_date")), _text(r.get("status")),
-             _json({k: v for k, v in r.items() if k not in TX_COLUMNS}))
+             amounts[i - 1], _text(r.get("transaction_date")), _text(r.get("status")), _json(extras[i - 1]))
             for i, r in enumerate(records, start=1)]
     if kind == "commission":
         cols = ("upload_id", "row_no") + CM_COLUMNS + ("extra",)
+        commissions = _decimals(col("actual_commission"))
+        bases = _decimals(col("report_base"))
+        extras = [{k: v for k, v in r.items() if k not in CM_COLUMNS} for r in records]
+        _raw_number_note(col("actual_commission").tolist(), commissions, "actual_commission", extras)
+        _raw_number_note(col("report_base").tolist(), bases, "report_base", extras)
         return src_commission_rows, cols, [
-            (upload_id, i, _text(r.get("csp_id")), _text(r.get("transaction_type")), _num(r.get("actual_commission")),
-             _num(r.get("report_base")), _json({k: v for k, v in r.items() if k not in CM_COLUMNS}))
+            (upload_id, i, _text(r.get("csp_id")), _text(r.get("transaction_type")), commissions[i - 1], bases[i - 1],
+             _json(extras[i - 1]))
             for i, r in enumerate(records, start=1)]
     cols = ("upload_id", "row_no", "csp_id", "data")
     return src_generic_rows, cols, [(upload_id, i, _text(r.get("csp_id")), _json(r)) for i, r in enumerate(records, start=1)]
@@ -179,14 +233,26 @@ def sync_sources(engine, actor: str | None, metadata: dict) -> dict:
             if not path.exists() or not path.is_file():
                 continue
             rel = path.relative_to(DATA).as_posix()
-            sha = _sha256(path)
-            existing = conn.execute(select(src_uploads.c.id).where(and_(src_uploads.c.kind == kind, src_uploads.c.sha256 == sha,
-                                                                       src_uploads.c.source_file == rel))).first()
+            data = path.read_bytes()                 # read once: the hash and the rows come from the same bytes
+            sha = hashlib.sha256(data).hexdigest()
+            table = _row_table(kind)
+            existing = conn.execute(select(src_uploads.c.id, src_uploads.c.row_count)
+                                    .where(and_(src_uploads.c.kind == kind, src_uploads.c.sha256 == sha,
+                                                src_uploads.c.source_file == rel))).first()
+            if existing is not None:
+                stored = conn.execute(select(func.count()).select_from(table).where(table.c.upload_id == existing.id)).scalar() or 0
+                if existing.row_count is None or stored != existing.row_count:
+                    # A previous sync stopped part-way (crash/kill): never reuse a partial upload, load it again.
+                    log.warning("Discarding incomplete stored upload %s (%s): %s of %s rows", existing.id, kind, stored, existing.row_count)
+                    conn.execute(delete(table).where(table.c.upload_id == existing.id))
+                    conn.execute(delete(src_uploads).where(src_uploads.c.id == existing.id))
+                    conn.commit()
+                    existing = None
             if existing:
                 upload_id = existing.id
                 unchanged.append(kind)
             else:
-                df = _read(path)
+                df = _read_bytes(data)
                 upload_id = str(uuid.uuid4())
                 m = _upload_meta(kind, metadata)
                 conn.execute(insert(src_uploads).values(
@@ -202,7 +268,8 @@ def sync_sources(engine, actor: str | None, metadata: dict) -> dict:
                         conn.commit()
                 except BaseException:
                     conn.rollback()
-                    conn.execute(delete(src_uploads).where(src_uploads.c.id == upload_id))   # rows go with it (ON DELETE CASCADE)
+                    conn.execute(delete(table).where(table.c.upload_id == upload_id))
+                    conn.execute(delete(src_uploads).where(src_uploads.c.id == upload_id))
                     conn.commit()
                     raise
                 added.append({"kind": kind, "rows": len(df)})
@@ -251,6 +318,8 @@ def _attach_results(conn) -> int:
         signature = json.loads(CACHE_META.read_text(encoding="utf-8")).get("signature") or {}
     except ValueError:
         return 0
+    if not signature.get("transactions") or not signature.get("commission"):
+        return 0                       # "== None" would match runs that have no hash at all
     run = conn.execute(select(recon_runs).where(and_(recon_runs.c.transaction_sha256 == signature.get("transactions"),
                                                      recon_runs.c.commission_sha256 == signature.get("commission")))
                        .order_by(recon_runs.c.run_at_utc.desc())).first()
@@ -261,13 +330,20 @@ def _attach_results(conn) -> int:
                  .values(is_current=True, engine_version=signature.get("engine_version")))
     if run.result_rows is not None:
         return 0
-    records = _read(CACHE).to_dict("records")
+    frame = _read(CACHE)
+    records = frame.to_dict("records")
+
+    def dec(name):
+        return _decimals(frame[name]) if name in frame.columns else [None] * len(frame)
+
+    amounts, expected, actual, gaps = (dec("transaction_amount"), dec("expected_commission"),
+                                       dec("actual_comparable_commission"), dec("financial_gap"))
+    counts = [int(d) if d is not None and abs(d) < _INT_LIMIT else None for d in dec("successful_transactions")]
     cols = ("run_id", "row_no", "csp_id", "transaction_type", "join_type", "successful_transactions", "transaction_amount",
             "expected_commission", "actual_commission", "financial_gap", "reconciliation_status", "exception_flag",
             "mismatch_reason", "data")
     rows = [(run.run_id, i, _text(r.get("csp_id")), _text(r.get("transaction_type")), _text(r.get("join_type")),
-             _int(r.get("successful_transactions")), _num(r.get("transaction_amount")), _num(r.get("expected_commission")),
-             _num(r.get("actual_comparable_commission")), _num(r.get("financial_gap")), _text(r.get("reconciliation_status")),
+             counts[i - 1], amounts[i - 1], expected[i - 1], actual[i - 1], gaps[i - 1], _text(r.get("reconciliation_status")),
              _bool(r.get("exception_flag")), _text(r.get("mismatch_reason")),
              _json({k: v for k, v in r.items() if k not in RESULT_COLUMNS}))
             for i, r in enumerate(records, start=1)]
@@ -279,18 +355,29 @@ def _attach_results(conn) -> int:
 def sync_history(conn, actor: str | None) -> dict:
     if not HISTORY_DIR.exists():
         return {"snapshots_written": 0}
-    written = 0
+    written, errors = 0, []
     for path in sorted(HISTORY_DIR.glob("*.json")):
-        sha = _sha256(path)
-        row = conn.execute(select(recon_history_snapshots.c.sha256).where(recon_history_snapshots.c.period_key == path.stem)).first()
-        if row and row.sha256 == sha:
-            continue
-        snapshot = _clean(json.loads(path.read_text(encoding="utf-8")))
-        conn.execute(delete(recon_history_snapshots).where(recon_history_snapshots.c.period_key == path.stem))
-        conn.execute(insert(recon_history_snapshots).values(period_key=path.stem, saved_at=_text(snapshot.get("saved_at")),
-                                                            sha256=sha, synced_at=int(time.time()), synced_by=actor, snapshot=snapshot))
-        written += 1
-    return {"snapshots_written": written}
+        try:
+            data = path.read_bytes()                  # one read for the hash and the content
+            sha = hashlib.sha256(data).hexdigest()
+            row = conn.execute(select(recon_history_snapshots.c.sha256).where(recon_history_snapshots.c.period_key == path.stem)).first()
+            if row and row.sha256 == sha:
+                continue
+            snapshot = _clean(json.loads(data.decode("utf-8")))
+            if not isinstance(snapshot, dict):
+                raise ValueError("snapshot root is not a JSON object")
+            with conn.begin_nested():
+                conn.execute(delete(recon_history_snapshots).where(recon_history_snapshots.c.period_key == path.stem))
+                conn.execute(insert(recon_history_snapshots).values(period_key=path.stem, saved_at=_text(snapshot.get("saved_at")),
+                                                                    sha256=sha, synced_at=int(time.time()), synced_by=actor, snapshot=snapshot))
+            written += 1
+        except Exception as exc:                     # one bad snapshot file must not stop the others
+            log.exception("History snapshot %s was not synced", path.name)
+            errors.append(f"{path.name}: {type(exc).__name__}: {str(exc)[:150]}")
+    out = {"snapshots_written": written}
+    if errors:
+        out["errors"] = errors
+    return out
 
 
 def save_month_files(actor: str | None, metadata: dict) -> dict:
