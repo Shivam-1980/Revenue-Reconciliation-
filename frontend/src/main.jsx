@@ -773,6 +773,9 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
   // Expected stays N/A until independent active/deployed printer evidence exists.
   const showPrinterReimbursementInTypeTable = (type === 'All Transaction Types' || type === 'PASSBOOK PRINTER COST REIMBURSEMENT' || type === 'Passbook Printer Cost Reimbursement')
     && (!search || 'passbook printer cost reimbursement'.includes(search.trim().toLowerCase()) || 'printer reimbursement'.includes(search.trim().toLowerCase()));
+  const penaltyInfo = summary?.penalty_assessment || {};
+  const showPenaltyInTypeTable = Number(penaltyInfo.rows||0) > 0 && (type === 'All Transaction Types' || type === 'PENALTY FOR CSP INACTIVITY')
+    && (!search || 'penalty for csp inactivity'.includes(search.trim().toLowerCase()) || 'penalty'.includes(search.trim().toLowerCase()));
   const printerReimbursementControl = (summary?.monthly_expected_components || []).find(c => String(c.component || '').toLowerCase() === 'passbook printer cost reimbursement') || {};
   const dfsAvailable = Boolean(dfsCommission?.available) && dfsCommission?.status === 'READY';
   const dfsSummary = dfsCommission?.summary || {};
@@ -790,7 +793,7 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
     + Number(ruralCommission?.summary?.unmapped_paid_csp_count || 0);
   const ruralExpectedAmount = ruralCommission?.summary?.expected_commission;
   const ruralActualAmount = ruralCommission?.summary?.total_bank_rural_commission;
-  const typeTableCount = visibleTypes.length + (showRuralInTypeTable ? 1 : 0) + (showDfsInTypeTable ? 1 : 0) + (showWomenInTypeTable ? 1 : 0) + (showTabInTypeTable ? 1 : 0) + (showLoanLeadInTypeTable ? 1 : 0) + (showPrinterReimbursementInTypeTable ? 1 : 0) + (showMatmInTypeTable ? 1 : 0);
+  const typeTableCount = visibleTypes.length + (showRuralInTypeTable ? 1 : 0) + (showDfsInTypeTable ? 1 : 0) + (showWomenInTypeTable ? 1 : 0) + (showTabInTypeTable ? 1 : 0) + (showLoanLeadInTypeTable ? 1 : 0) + (showPrinterReimbursementInTypeTable ? 1 : 0) + (showMatmInTypeTable ? 1 : 0) + (showPenaltyInTypeTable ? 1 : 0);
   const topCsps = [...visibleCsps].sort((a,b)=>Math.abs(Number(b.variance||0))-Math.abs(Number(a.variance||0))).slice(0,8);
   const topTypes = [...visibleTypes].sort((a,b)=>Number(b.txns||0)-Number(a.txns||0)).slice(0,8);
   const maxType = Math.max(1,...topTypes.map(x=>Number(x.txns||0)));
@@ -948,6 +951,16 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
             const statusClass=statusLabel==='Matched'?'good':statusLabel==='Count mismatch'||statusLabel==='Missing commission'?'warn':'neutral';
             return <tr key={r.type||i}><td><b>{r.type}</b><small>{r.type==='PASSBOOK PRINTING'?'CSP-wise passbook count control':`${fmt(r.amount)} transaction value`}</small></td><td>{fmt(r.txns)}</td><td>{r.reportBase==null?'N/A':fmt(r.reportBase)}</td><td className={Math.abs(cd)>0?'warn-text':''}>{r.countVariance==null?'N/A':(cd>0?`+${fmt(cd)}`:fmt(cd))}</td><td>{exp==null?(r.type==='INITIAL DEPOSIT'?'KYC/OVD required':r.type==='PASSBOOK PRINTING'?'Rate/geography unresolved':'N/A'):money2(exp)}</td><td>{act==null?'N/A':money2(act)}</td><td className={gap!=null&&Math.abs(Number(gap))>0.005?(Number(gap)>0?'warn-text':'good-text'):''}>{gap==null?(r.type==='INITIAL DEPOSIT'?'Conditional':r.type==='PASSBOOK PRINTING'?'Needs source/rate':'N/A'):signed(gap)}</td><td><span className={`rr-type-status ${statusClass}`}>{r.type==='INITIAL DEPOSIT'&&exp==null?'KYC/OVD evidence required':r.type==='PASSBOOK PRINTING'?(exp==null?'Rate/geography unresolved':'Provisional · cap unverified'):statusLabel}</span></td></tr>
           })}
+          {showPenaltyInTypeTable && <tr key="csp-inactivity-penalty-control" className="rr-rural-monthly-control">
+            <td><b>PENALTY FOR CSP INACTIVITY</b><small>SBI deduction · ₹1,000 per penalised CSP · not a transaction count</small></td>
+            <td>N/A<small>No successful-transaction source</small></td>
+            <td>{fmt(penaltyInfo.rows)}<small>penalised CSP lines in BC report</small></td>
+            <td>N/A<small>Deduction, not a transaction count</small></td>
+            <td>N/A<small>Inactivity evidence not in sources</small></td>
+            <td>{penaltyInfo.amount == null ? 'N/A' : `−${money2(penaltyInfo.amount)}`}<small>deducted by BC</small></td>
+            <td>N/A</td>
+            <td><span className="rr-type-status neutral">Deduction<small>Same amount as the settlement bridge</small></span></td>
+          </tr>}
           {showPrinterReimbursementInTypeTable && <tr key="passbook-printer-cost-reimbursement-control" className="rr-rural-monthly-control">
             <td><b>PASSBOOK PRINTER COST REIMBURSEMENT</b><small>SBI monthly reimbursement · ₹610 per active and deployed printer-month</small></td>
             <td>{printerReimbursementControl.actual_paid_printer_months == null ? 'N/A' : fmt(printerReimbursementControl.actual_paid_printer_months)}<small>BC-reported paid printer-months; not eligibility proof</small></td>
@@ -1020,7 +1033,7 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
           </tr>}
           </tbody>
         </table>
-        {visibleTypes.length===0&&!showRuralInTypeTable&&!showDfsInTypeTable&&!showWomenInTypeTable&&!showTabInTypeTable&&!showLoanLeadInTypeTable&&!showPrinterReimbursementInTypeTable&&!showMatmInTypeTable&&<div className="rr-no-data">No transaction-type data available for the selected filters.</div>}
+        {visibleTypes.length===0&&!showRuralInTypeTable&&!showDfsInTypeTable&&!showWomenInTypeTable&&!showTabInTypeTable&&!showLoanLeadInTypeTable&&!showPrinterReimbursementInTypeTable&&!showMatmInTypeTable&&!showPenaltyInTypeTable&&<div className="rr-no-data">No transaction-type data available for the selected filters.</div>}
       </div>
       {showLoanLeadInTypeTable && loanLeadAvailable && (loanLeadCommission?.match_rows || []).length > 0 && <div className="rr-loan-lead-detail rr-type-table-wrap">
         <div className="rr-card-head"><div><span className="rr-overline">LOAN LEAD GENERATION DETAILS</span><h3>CSP + loan product payout matching</h3><p>Actual BC payout is matched to eligible post-sanction leads by CSP and product. Amount variance stays N/A until sanction limit and GST treatment are evidenced.</p></div></div>

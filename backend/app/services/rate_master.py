@@ -625,6 +625,7 @@ def _canonical_commercial_type_uncached(value):
         'SB ACCOUNT OPENING WITHOUT E-KYC WITH OVD':'ACCOUNT OPPENING (PMJDY)',
         'OPENING OF RD ACCOUNTS':'RD OPEN',
         'RD ACCOUNT OPENING':'RD OPEN',
+        'RD ACCOUNT':'RD OPEN',
         'OPENING STDR/FD':'STDR OPEN',
         'OPENING OF STDR/FD':'STDR OPEN',
         'STDR/FD OPEN':'STDR OPEN',

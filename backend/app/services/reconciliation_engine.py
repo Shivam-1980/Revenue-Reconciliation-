@@ -284,7 +284,7 @@ def classify_bc_measurement_type(transaction_type):
     if t in NON_TRANSACTIONAL_BC_TYPES:
         return "INCENTIVE" if "INCENTIVE" in t or "COMMISSION" in t or "REIMBURSEMENT" in t else ("PENALTY" if "PENALTY" in t else "AVERAGE_BALANCE" if "BALANCE" in t else "FIXED_AMOUNT")
     # Known operational/commission transaction categories represent transaction counts.
-    known=set(load_transaction_mapping_master().values()) | set(ACCOUNT_OPEN_TYPES.values()) | {"PMSBY","PMJJBY","PASSBOOK PRINTING","CASH WITHDRAWAL","CASH DEPOSIT","MONEY TRANSFER","STDR OPEN","LOAN DEPOSIT"}
+    known=set(load_transaction_mapping_master().values()) | set(ACCOUNT_OPEN_TYPES.values()) | {"PMSBY","PMJJBY","PASSBOOK PRINTING","CASH WITHDRAWAL","CASH DEPOSIT","MONEY TRANSFER","STDR OPEN","RD OPEN","LOAN DEPOSIT"}
     if t in known or t.startswith("ACC OPEN WITH EKYC"):
         return "TRANSACTION_COUNT"
     return "UNCLASSIFIED"
@@ -296,7 +296,7 @@ TYPE_MAPPING={
 'WITHDRAWAL':'CASH WITHDRAWAL','AEPS OFFUS WITHDRAWAL':'AEPS ACQUIRER WITHDRAWAL','ATM ONUS WITHDRAWAL':'DEBIT CARD ONUS',
 'ATM OFFUS WITHDRAWAL':'DEBIT CARD OFFUS','ATM DEPOSIT':'MATM ONUS DEPOSIT','ATM FUNDSTRANSFER':'MATM ONUS FUNDSTRANSFER - HOME',
 'DEPOSIT':'CASH DEPOSIT','FUND TRANSFER':'FUNDTRANSFER - HOME','IMPS FUND TRANSFER':'IMPS TRANSFER','IMPS FUNDTRANSFER':'IMPS TRANSFER','IMPS FUNDTRANFER':'IMPS TRANSFER',
-'IMPS MONEY TRANSFER':'IMPS MONEY TRANSFER','IMPS - CASH':'IMPS CASH','IMPS CASH':'IMPS CASH','IMPS - TRANSFER':'IMPS TRANSFER','IMPS TRANSFER':'IMPS TRANSFER','STDR OPEN':'STDR OPEN','OPENING STDR/FD':'STDR OPEN','OPENING OF STDR/FD':'STDR OPEN','STDR/FD OPEN':'STDR OPEN','STDR FD OPEN':'STDR OPEN','FIXED DEPOSIT OPEN':'STDR OPEN','YONO WITHDRAWAL':'YONO CASH',
+'IMPS MONEY TRANSFER':'IMPS MONEY TRANSFER','IMPS - CASH':'IMPS CASH','IMPS CASH':'IMPS CASH','IMPS - TRANSFER':'IMPS TRANSFER','IMPS TRANSFER':'IMPS TRANSFER','RD OPEN':'RD OPEN','RD ACCOUNT':'RD OPEN','OPENING OF RD ACCOUNTS':'RD OPEN','RD ACCOUNT OPENING':'RD OPEN','STDR OPEN':'STDR OPEN','OPENING STDR/FD':'STDR OPEN','OPENING OF STDR/FD':'STDR OPEN','STDR/FD OPEN':'STDR OPEN','STDR FD OPEN':'STDR OPEN','FIXED DEPOSIT OPEN':'STDR OPEN','FIXED DEPOSIT':'STDR OPEN','FD OPEN':'STDR OPEN','YONO WITHDRAWAL':'YONO CASH',
 'BHARAT BILL PAYMENTS':'BBPS - ELECTRICITY','LOAN DEPOSIT':'LOAN DEPOSIT','AEPS ONUS FUND TRANSFER':'AEPS ONUS FUNDTRANSFER - HOME'
 }
 ACCOUNT_OPEN_TYPES={
@@ -333,7 +333,10 @@ def resolve_transaction_type(tx_type, amount=None, reference_map=None, transacti
     """
     t=norm(tx_type)
     # Explicit approved STDR/FD aliases; no fuzzy matching.
-    if t in {'OPENING STDR/FD','OPENING OF STDR/FD','STDR/FD OPEN','STDR FD OPEN','FIXED DEPOSIT OPEN'}:
+    # RD is its own product (RD OPEN). STDR and Fixed Deposit are the same product (STDR OPEN).
+    if t in {'RD ACCOUNT','OPENING OF RD ACCOUNTS','RD ACCOUNT OPENING'}:
+        return 'RD OPEN'
+    if t in {'OPENING STDR/FD','OPENING OF STDR/FD','STDR/FD OPEN','STDR FD OPEN','FIXED DEPOSIT OPEN','FIXED DEPOSIT','FD OPEN'}:
         return 'STDR OPEN'
     if t=='INITIAL DEPOSIT':
         # Prefer the exact bucket vocabulary present in the BC report. If the
@@ -1162,6 +1165,8 @@ def aggregate_by_transaction_type(r):
     social_security_active = bool((_supp & _ss_types).any())
     right=x['display_transaction_type'].eq('') | x['display_transaction_type'].isna()
     x.loc[right,'display_transaction_type']=x.loc[right,'join_type'].map(lambda v: _bc_to_success_display_type(v, social_security_active))
+    # RD ACCOUNT / RD ACCOUNT OPENING / OPENING OF RD ACCOUNTS are the same product as RD OPEN: show one row.
+    x['display_transaction_type']=x['display_transaction_type'].replace({'RD ACCOUNT':'RD OPEN','RD ACCOUNT OPENING':'RD OPEN','OPENING OF RD ACCOUNTS':'RD OPEN'})
 
     # Only operational BC categories that map to a Success transaction type are
     # included in this table. Incentives, average-balance and penalties remain in

@@ -14,6 +14,8 @@ IMPS FUND TRANSFER,IMPS FUND TRANSFER,IMPS TRANSFER,Explicit IMPS fund-transfer 
 IMPS FUNDTRANSFER,IMPS FUNDTRANSFER,IMPS TRANSFER,Explicit IMPS fund-transfer operational label maps to SBI IMPS Transfer schedule; never infer Cash from amount,2025-04-01,,EXACT,,
 IMPS MONEY TRANSFER,IMPS MONEY TRANSFER,IMPS MONEY TRANSFER,Exact operational mapping,2025-04-01,,EXACT,,
 STDR OPEN,STDR OPEN,STDR OPEN,Exact operational mapping,2025-04-01,,EXACT,,
+Fixed Deposit,STDR OPEN,STDR OPEN,STDR and Fixed Deposit are the same product - canonical name STDR OPEN,2025-04-01,,EXACT,,
+RD Account,RD OPEN,RD OPEN,Operational label RD Account maps to BC RD OPEN,2025-04-01,,EXACT,,
 YONO WITHDRAWAL,YONO WITHDRAWAL,YONO CASH,Operational label to BC reporting label,2025-04-01,,EXACT,,
 BHARAT BILL PAYMENTS,BHARAT BILL PAYMENTS,BBPS - ELECTRICITY,Operational label to current BC category; biller/CCF still required for financial settlement,2025-04-01,,CONDITIONAL,,
 LOAN DEPOSIT,LOAN DEPOSIT,LOAN DEPOSIT,Exact operational mapping,2025-04-01,,EXACT,,

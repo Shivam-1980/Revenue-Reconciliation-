@@ -317,7 +317,7 @@ def summary():
     account_opening_bc_present=any(t.startswith('ACC OPEN') for t in bc_types)
     rd_stdr_bc_present=bool({'RD OPEN','STDR OPEN','FD OPEN'} & bc_types)
     account_opening_source_present=bool({'SB ACCOUNT OPENING','SAVING ACCOUNT OPENING','ACCOUNT OPENING','ACC OPEN'} & tx_types)
-    rd_source_present=bool({'RD OPEN','OPENING OF RD ACCOUNTS'} & tx_types)
+    rd_source_present=bool({'RD OPEN','RD ACCOUNT','OPENING OF RD ACCOUNTS'} & tx_types)
     stdr_source_present=bool({'STDR OPEN','OPENING STDR/FD','FD OPEN'} & tx_types)
     account_product_source_gap = (account_opening_bc_present and not account_opening_source_present) or (('INITIAL DEPOSIT' in tx_types) and account_opening_bc_present and not account_opening_source_present) or (rd_stdr_bc_present and not (rd_source_present or stdr_source_present))
     raw_actual=pd.to_numeric(cm.get('actual_commission'),errors='coerce')
