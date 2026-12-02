@@ -164,3 +164,20 @@ body{background:var(--canvas)}
 @media (prefers-reduced-motion:reduce){.auth-spin{animation:none}}
 
 .auth-otp-off-banner{position:sticky;top:0;z-index:300;background:#fef3c7;color:#92400e;border-bottom:1px solid #fcd34d;padding:6px 14px;font:600 12px Inter,system-ui,sans-serif;text-align:center}
+
+/* Simple dashboard: plain summary on top, details folded away */
+.rr-glance .rr-mini-grid>div small,.rr-next-list small{display:block;margin-top:4px;color:#64748b;font-size:12px}
+.rr-glance .rr-mini-grid>div b{font-size:22px}
+.rr-next-list{display:flex;flex-direction:column;gap:10px}
+.rr-next-list>div{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:#fbfcfe}
+.rr-next-list>div>span{font-size:14px;line-height:1.5}
+.rr-details{margin-top:4px}
+.rr-details>summary{cursor:pointer;list-style:none;display:flex;align-items:baseline;gap:12px;padding:14px 18px;border:1px dashed #94a3b8;border-radius:12px;background:#fff;font-weight:600;color:#0f172a;margin-bottom:16px}
+.rr-details>summary::-webkit-details-marker{display:none}
+.rr-details>summary small{font-weight:400;color:#64748b}
+.rr-details>summary::before{content:'▸';color:#0f766e}
+.rr-details[open]>summary::before{content:'▾'}
+.rr-details[open]>summary span::after{content:' (click to hide)';font-weight:400;color:#64748b}
+@media(max-width:720px){.rr-next-list>div{flex-direction:column;align-items:flex-start}}
+.rr-hero-main p{color:rgba(255,255,255,.95)!important;font-size:17px}
+.rr-hero-main p b{color:#fff;font-size:20px}
