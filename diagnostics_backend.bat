@@ -4,7 +4,10 @@ cd /d "%~dp0"
 title EKO Revenue Reconciliation - Backend Diagnostics
 set "LOG=%~dp0backend_diagnostics.log"
 if not defined LOCALAPPDATA set "LOCALAPPDATA=%USERPROFILE%\AppData\Local"
-set "PY=%LOCALAPPDATA%\EkoSBI\venv_v62_6_115\Scripts\python.exe"
+set "VENV_HOME=%LOCALAPPDATA%\EkoSBI\venv_v62_6_115"
+REM Optional: set EKO_VENV_HOME (for example D:\31a\EkoSBI\venv) to keep the Python environment off the C: drive.
+if defined EKO_VENV_HOME set "VENV_HOME=%EKO_VENV_HOME%"
+set "PY=%VENV_HOME%\Scripts\python.exe"
 >"%LOG%" echo EKO Revenue Reconciliation Backend Diagnostics
 >>"%LOG%" echo Time: %DATE% %TIME%
 >>"%LOG%" echo Project: %~dp0

@@ -39,3 +39,7 @@ The browser should show the EKO × SBI Revenue Reconciliation dashboard.
 
 ## Important
 The Python virtual environment is intentionally stored in `%LOCALAPPDATA%\EkoSBI\venv_v62_6_109` to avoid Windows path-length failures during NumPy installation. Expected commission remains backend-controlled and rule-driven.
+
+## Keeping the Python environment off the C: drive
+
+By default the environment is created under `%LOCALAPPDATA%\EkoSBI`. To keep it on another drive, set the user variable `EKO_VENV_HOME` (for example `D:a\EkoSBIenv`) before the first run; `start.bat`, `run_backend.bat`, `diagnostics_backend.bat` and `owner_security_steps.bat` all honour it.

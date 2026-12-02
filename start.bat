@@ -8,6 +8,8 @@ set "BACKEND=%ROOT%backend"
 set "FRONTEND=%ROOT%frontend"
 if not defined LOCALAPPDATA set "LOCALAPPDATA=%USERPROFILE%\AppData\Local"
 set "VENV_HOME=%LOCALAPPDATA%\EkoSBI\venv_v62_6_115"
+REM Optional: set EKO_VENV_HOME (for example D:\31a\EkoSBI\venv) to keep the Python environment off the C: drive.
+if defined EKO_VENV_HOME set "VENV_HOME=%EKO_VENV_HOME%"
 set "PY=%VENV_HOME%\Scripts\python.exe"
 
 REM ---- Find Python ----
@@ -27,7 +29,7 @@ if not defined PYBASE (
 REM ---- Create virtual environment and install backend dependencies ----
 if not exist "%PY%" (
   echo [1/6] Creating backend environment...
-  if not exist "%LOCALAPPDATA%\EkoSBI" mkdir "%LOCALAPPDATA%\EkoSBI"
+  for %%I in ("%VENV_HOME%") do if not exist "%%~dpI" mkdir "%%~dpI"
   %PYBASE% -m venv "%VENV_HOME%"
   if errorlevel 1 (
     echo ERROR: Python virtual environment creation failed at "%VENV_HOME%".
