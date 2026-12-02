@@ -735,11 +735,6 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
   // the same canonical matched/total control population as the headline, so it
   // must not independently round a separately-derived rate.
   const displayedHealthRate = displayedHeroRate;
-  // Headline = overall reconciliation in MONEY (correctly paid value / all value in scope). See summary.scorecard.
-  const sc = summary?.scorecard?.available ? summary.scorecard : null;
-  const accuracyAvailable = sc && sc.overall_pct != null;
-  const accuracyRaw = sc?.overall_pct;
-  const ringRate = accuracyAvailable ? Number(sc.overall_pct) : heroRate;
   const ruralExceptions = ruralRows.filter(x => String(x.status || '') !== 'Matched').sort((a,b) => Math.abs(Number(b.difference_bank_minus_expected || 0)) - Math.abs(Number(a.difference_bank_minus_expected || 0)));
   const expected = summary?.expected_commission_comparable ?? summary?.verified_expected_commission ?? summary?.provisional_transaction_expected_commission;
   const verifiedExpected = summary?.verified_expected_commission;
@@ -838,67 +833,30 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
     <section className="rr-hero">
       <div className="rr-hero-main">
         <div className="rr-overline light">EKO × SBI · REVENUE RECONCILIATION</div>
-        <h2>{sc ? 'Is the bank paying the right commission?' : 'Financial control tower'}</h2>
-        {sc ? <p>Out of every ₹100 that SBI should pay, <b>₹{Number(sc.overall_pct).toFixed(1)}</b> was paid correctly. {sc.rag?.overall_pct==='GREEN' ? 'This month is on track.' : sc.rag?.overall_pct==='AMBER' ? 'This month needs attention.' : 'This month needs action.'}</p>
-          : <p>One view of source coverage, reconciliation status, commission exposure and the exceptions that require investigation.</p>}
-        {sc && <small style={{display:'block',marginTop:6,color:'rgba(255,255,255,.8)'}}>Measured in rupees, not counts. Paying too little and paying too much are both counted as mistakes.</small>}
+        <h2>Financial control tower</h2>
+        <p>One view of source coverage, reconciliation status, commission exposure and the exceptions that require investigation.</p><small style={{display:'block',marginTop:6,color:'rgba(255,255,255,.75)'}}>Headline = matched ÷ total for the included current-period control populations. Women CSP Rule 24 remains a separate monthly financial KPI. Transaction-count and financial commission match rates are also shown separately.</small>
+        <div className="rr-hero-tags"><span><ShieldCheck size={14}/> SBI rule controlled</span><span><Database size={14}/> Source controlled</span><span><SearchCheck size={14}/> Audit trace enabled</span></div>
+        {extendedControlsAvailable && <div className="rr-hero-auditline" aria-label="Reconciliation rate details">
+          <span><b>Uploaded-control rate</b> {displayedHeroRate.toFixed(1)}% <em>({fmt(heroMatchedGroups)} / {fmt(heroControlGroups)} controls)</em></span>
+          <span><b>Transactions only</b> {matchRate.toFixed(1)}%</span>
+          <span><b>Rural</b> {fmt(ruralMatched)} / {fmt(ruralGroups)}</span>
+          <span><b>DFS</b> {fmt(summary?.dfs_control_matched_groups || 0)} / {fmt(summary?.dfs_control_groups || 0)}{summary?.dfs_headline_included === false && summary?.dfs_control_groups > 0 ? ' · excluded from headline (CSP IDs unresolved)' : ''}</span>
+          <span><b>PMJJBY/PMSBY</b> {summary?.social_security_control_status === 'READY' ? `${fmt(summary?.social_security_matched_controls || 0)} / ${fmt(summary?.social_security_control_groups || 0)}` : (summary?.social_security_control_status || 'N/A')}</span>
+          <span><b>Passbook Printing</b> {summary?.passbook_printing_control_status === 'READY' ? `${fmt(summary?.passbook_printing_matched_controls || 0)} / ${fmt(summary?.passbook_printing_control_groups || 0)}` : (summary?.passbook_printing_control_status || 'N/A')}</span>
+          <span><b>Women CSP Rule 24</b> {summary?.women_csp_control_status === 'READY' ? `${fmt(summary?.women_csp_matched_controls || 0)} matched / ${fmt(summary?.women_csp_control_groups || 0)} eligible/paid controls` : (summary?.women_csp_control_status || 'N/A')}</span>
+          <span><b>Loan Lead Generation</b> {summary?.loan_lead_control_groups > 0 ? `${fmt(summary?.loan_lead_control_matched_groups || 0)} / ${fmt(summary?.loan_lead_control_groups || 0)} controls · ${summary?.loan_lead_control_status || 'PROVISIONAL'}` : (summary?.loan_lead_control_status || 'SOURCE_REQUIRED')}</span>
+        </div>}
       </div>
       <div className="rr-hero-score">
-        <div className="rr-score-ring" aria-label={`${ringRate.toFixed(1)} percent ${accuracyAvailable ? 'overall reconciliation' : 'controlled rate'}`}><svg viewBox="0 0 42 42" aria-hidden="true"><circle cx="21" cy="21" r="15.9155" fill="none" stroke="rgba(255,255,255,.15)" strokeWidth="3.5"/><circle cx="21" cy="21" r="15.9155" fill="none" stroke="white" strokeWidth="3.5" strokeLinecap="round" strokeDasharray={`${Math.min(100,Math.max(0,ringRate))} ${100-Math.min(100,Math.max(0,ringRate))}`} strokeDashoffset="25"/></svg><div><b>{ringRate.toFixed(1)}%</b></div></div>
-        <div className="rr-score-meta"><span>{allSourceRateAvailable ? (summary?.all_source_control_status === 'PROVISIONAL' ? 'Provisional control exceptions (count)' : 'Included-control exceptions') : (overallRateAvailable ? 'Core exception groups' : 'Transaction exception groups')}</span><b>{fmt(heroExceptionGroups)}</b><small>{fmt(heroControlGroups)} {allSourceRateAvailable ? `controls in KPI: ${(summary?.all_source_control_included_categories || []).join(' + ')}` : (overallRateAvailable ? 'transaction + Rural control groups' : 'transaction control groups')}</small></div>
+        <div className="rr-score-ring" aria-label={`${displayedHeroRate.toFixed(1)} percent controlled rate`}><svg viewBox="0 0 42 42" aria-hidden="true"><circle cx="21" cy="21" r="15.9155" fill="none" stroke="rgba(255,255,255,.15)" strokeWidth="3.5"/><circle cx="21" cy="21" r="15.9155" fill="none" stroke="white" strokeWidth="3.5" strokeLinecap="round" strokeDasharray={`${Math.min(100,Math.max(0,heroRate))} ${100-Math.min(100,Math.max(0,heroRate))}`} strokeDashoffset="25"/></svg><div><b>{displayedHeroRate.toFixed(1)}%</b></div></div>
+        <div className="rr-score-meta"><span>{allSourceRateAvailable ? (summary?.all_source_control_status === 'PROVISIONAL' ? 'Provisional control exceptions' : 'Included-control exceptions') : (overallRateAvailable ? 'Core exception groups' : 'Transaction exception groups')}</span><b>{fmt(heroExceptionGroups)}</b><small>{fmt(heroControlGroups)} {allSourceRateAvailable ? `controls in KPI: ${(summary?.all_source_control_included_categories || []).join(' + ')}` : (overallRateAvailable ? 'transaction + Rural control groups' : 'transaction control groups')}</small></div>
       </div>
     </section>
 
-    {sc && <section className="rr-card rr-glance" aria-label="At a glance">
-      <div className="rr-card-head"><div><span className="rr-overline">AT A GLANCE</span><h3>What went wrong, in rupees</h3><p>Only the amounts that matter. The full breakdown is under "Show detailed controls".</p></div></div>
-      <div className="rr-mini-grid">
-        <div><span>Bank paid too little</span><b className="warn-text">{money2(sc.value.shortfall)}</b><small>{fmt(sc.groups.shortfall)} CSP + type groups short-paid</small></div>
-        <div><span>Bank paid too much</span><b>{money2(sc.value.excess)}</b><small>{fmt(sc.groups.excess)} groups over-paid</small></div>
-        <div><span>Could not be checked</span><b>{money2(Number(sc.value.paid_without_approved_rule||0)+Number(sc.value.paid_without_source||0))}</b><small>No approved rule, or no matching source</small></div>
-        <div><span>Work done, nothing paid</span><b>{money2(sc.value.missing_from_bank_expected)}</b><small>{fmt(sc.groups.missing_from_bank)} groups with no bank payment</small></div>
-      </div>
-    </section>}
-    {sc && <section className="rr-card rr-next-steps" aria-label="What to do next">
-      <div className="rr-card-head"><div><span className="rr-overline">WHAT TO DO NEXT</span><h3>Start here</h3></div></div>
-      <div className="rr-next-list">
-        {sc.groups.shortfall > 0 && <div><span>Check the <b>{fmt(sc.groups.shortfall)}</b> groups where the bank paid <b>{money2(sc.value.shortfall)}</b> less than the rule says.</span><button className="rr-btn" onClick={()=>onNavigate('Exception Center')}>Open Exception Center</button></div>}
-        {sc.groups.paid_without_approved_rule > 0 && <div><span><b>{fmt(sc.groups.paid_without_approved_rule)}</b> groups ({money2(sc.value.paid_without_approved_rule)}) have no approved rule, so they cannot be checked yet.</span><button className="rr-btn" onClick={()=>onNavigate('SBI Expected Commission Rule')}>Open rule master</button></div>}
-        {sc.groups.missing_from_bank > 0 && <div><span><b>{fmt(sc.groups.missing_from_bank)}</b> groups had work done but the bank paid nothing ({money2(sc.value.missing_from_bank_expected)}).</span><button className="rr-btn" onClick={()=>onNavigate('Exception Center')}>Open Exception Center</button></div>}
-        {sc.groups.shortfall === 0 && sc.groups.paid_without_approved_rule === 0 && sc.groups.missing_from_bank === 0 && <div><span>Nothing needs action this month.</span></div>}
-      </div>
-    </section>}
-    <details className="rr-details" open={!sc}>
-      <summary><span>Show detailed controls</span><small>Scorecard, control groups, transaction types, CSP drill-down, incentives</small></summary>
-    {sc && <section className="rr-card" aria-label="Reconciliation scorecard">
-      <div className="rr-card-head"><div><span className="rr-overline">RECONCILIATION SCORECARD</span><h3>Where the money stands</h3><p>All values in ₹. Tolerance {money2(sc.tolerance)} per CSP + type group counts as rounding, not a break. Shortfall and excess are never netted.</p></div></div>
-      <div className="rr-mini-grid">
-        {[['Accuracy', sc.accuracy_pct, 'accuracy_pct'], ['Coverage', sc.coverage_pct, 'coverage_pct']].map(([label, val, key]) => <div key={key} title={sc.definitions?.[key]}><span>{label}</span><b className={sc.rag?.[key]==='RED'?'warn-text':sc.rag?.[key]==='GREEN'?'good-text':''}>{val==null?'N/A':`${Number(val).toFixed(1)}%`}</b><small>{sc.rag?.[key]==='NA'?'':sc.rag?.[key]} · target {sc.thresholds?.[key]?.green}%</small></div>)}
-        <div><span>Leakage (shortfall)</span><b className="warn-text">{money2(sc.value.shortfall)}</b><small>{fmt(sc.groups.shortfall)} groups, bank paid less</small></div>
-        <div><span>Over-payment (excess)</span><b>{money2(sc.value.excess)}</b><small>{fmt(sc.groups.excess)} groups, bank paid more</small></div>
-        <div><span>Net variance</span><b>{money2(sc.value.net_variance)}</b><small>shortfall − excess, for information only</small></div>
-        <div><span>Groups matched</span><b>{fmt(sc.groups.within_tolerance)} / {fmt(sc.groups.comparable)}</b><small>{fmt(sc.groups.within_tolerance)} / {fmt(sc.groups.comparable)} groups within tolerance</small></div>
-        <div><span>Paid, no approved rule</span><b>{money2(sc.value.paid_without_approved_rule)}</b><small>{fmt(sc.groups.paid_without_approved_rule)} groups cannot be checked</small></div>
-        <div><span>Paid, no source</span><b>{money2(sc.value.paid_without_source)}</b><small>{fmt(sc.groups.paid_without_source)} bank-only groups</small></div>
-        <div><span>Missing from bank</span><b>{money2(sc.value.missing_from_bank_expected)}</b><small>{fmt(sc.groups.missing_from_bank)} groups, work done, nothing paid</small></div>
-      </div>
-    </section>}
-    {extendedControlsAvailable && <section className="rr-card" aria-label="Control groups by count">
-      <div className="rr-card-head"><div><span className="rr-overline">CONTROL GROUPS · BY COUNT</span><h3>How many controls matched</h3><p>These percentages count groups, not rupees: a ₹5 break and a ₹1 lakh break each count once. The money-based headline is the ring above.</p></div></div>
-      <div className="rr-mini-grid">
-        <div><span>Controls matched</span><b>{fmt(heroMatchedGroups)} / {fmt(heroControlGroups)}</b></div>
-        <div><span>Transaction groups matched</span><b>{fmt(matched)} / {fmt(controlGroups)}</b></div>
-        <div><span>Rural</span><b>{fmt(ruralMatched)} / {fmt(ruralGroups)}</b></div>
-        <div><span>DFS</span><b>{fmt(summary?.dfs_control_matched_groups || 0)} / {fmt(summary?.dfs_control_groups || 0)}{summary?.dfs_headline_included === false && summary?.dfs_control_groups > 0 ? ' · excluded from headline (CSP IDs unresolved)' : ''}</b></div>
-        <div><span>PMJJBY/PMSBY</span><b>{summary?.social_security_control_status === 'READY' ? `${fmt(summary?.social_security_matched_controls || 0)} / ${fmt(summary?.social_security_control_groups || 0)}` : (summary?.social_security_control_status || 'N/A')}</b></div>
-        <div><span>Passbook Printing</span><b>{summary?.passbook_printing_control_status === 'READY' ? `${fmt(summary?.passbook_printing_matched_controls || 0)} / ${fmt(summary?.passbook_printing_control_groups || 0)}` : (summary?.passbook_printing_control_status || 'N/A')}</b></div>
-        <div><span>Women CSP Rule 24</span><b>{summary?.women_csp_control_status === 'READY' ? `${fmt(summary?.women_csp_matched_controls || 0)} matched / ${fmt(summary?.women_csp_control_groups || 0)} eligible/paid controls` : (summary?.women_csp_control_status || 'N/A')}</b></div>
-        <div><span>Loan Lead Generation</span><b>{summary?.loan_lead_control_groups > 0 ? `${fmt(summary?.loan_lead_control_matched_groups || 0)} / ${fmt(summary?.loan_lead_control_groups || 0)} controls · ${summary?.loan_lead_control_status || 'PROVISIONAL'}` : (summary?.loan_lead_control_status || 'SOURCE_REQUIRED')}</b></div>
-      </div>
-    </section>}
     <section className="rr-kpis">
       <div className="rr-kpi"><div className="rr-kpi-icon blue"><Database size={18}/></div><span>Total transaction amount</span><strong>{money0(transactionAmount)}</strong><small>Successful transaction source</small></div>
       <div className="rr-kpi"><div className="rr-kpi-icon teal"><CircleDollarSign size={18}/></div><span>Successful transactions</span><strong>{fmt(successful)}</strong><small>{fmt(successful)} source rows</small></div>
-      <div className="rr-kpi"><div className="rr-kpi-icon green"><CheckCircle2 size={18}/></div><span>Transaction reconciled groups</span><strong>{fmt(matched)}</strong><small>of {fmt(controlGroups)} transaction control groups</small></div>
+      <div className="rr-kpi"><div className="rr-kpi-icon green"><CheckCircle2 size={18}/></div><span>Transaction reconciled groups</span><strong>{fmt(matched)}</strong><small>{matchRate.toFixed(1)}% of transaction control groups</small></div>
       <div className="rr-kpi"><div className="rr-kpi-icon amber"><AlertTriangle size={18}/></div><span>Transaction exception groups</span><strong>{fmt(exceptionGroups)}</strong><small>{fmt(countMismatch)} count exceptions · {fmt(Number(summary?.count_missing_bc_groups||0))} missing BC groups</small></div>
       <div className="rr-kpi"><div className="rr-kpi-icon red"><TrendingUp size={18}/></div><span>Penalty / deduction</span><strong>{penalty==null?'N/A':money2(penalty)}</strong><small>{penalty==null?'Evidence unavailable':'Verified from BC source'}</small></div>
       <div className="rr-kpi"><div className="rr-kpi-icon indigo"><WalletCards size={18}/></div><span>BC net payable</span><strong>{netPayable==null?'N/A':money2(netPayable)}</strong><small>Gross commission less verified penalty</small></div>
@@ -909,8 +867,8 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
 
     <section className="rr-main-grid rr-main-grid-single">
       <div className="rr-card rr-health-card">
-        <div className="rr-card-head"><div><span className="rr-overline">RECONCILIATION HEALTH</span><h3>Control groups matched (by count)</h3><p>{allSourceRateAvailable ? `All-source control KPI: ${(summary?.all_source_control_included_categories || []).join(' + ') || 'current-period ready sources'}. Women CSP Rule 24 is shown separately.` : overallRateAvailable ? 'Core control KPI: transaction + Rural controls. DFS and other supplemental sources are shown separately unless included in the all-source KPI.' : 'Transaction-only control KPI; supplemental control sources are not currently ready.'}</p><small className="rr-muted">This donut counts groups, not rupees; the money-based headline is at the top of the page. Adding a rule or uploading a source does not automatically increase the match rate: a control counts as matched only when the current-period source comparison satisfies that category’s matching rule.</small></div></div>
-        <div className="rr-health-layout"><div className="rr-donut"><ResponsiveContainer width="100%" height={190}><PieChart><Pie data={[{name:'Reconciled',value:healthMatchedGroups},{name:'Exceptions',value:healthExceptionGroups}]} innerRadius={61} outerRadius={80} paddingAngle={3} dataKey="value"><Cell fill="#0f766e"/><Cell fill="#f59e0b"/></Pie><Tooltip formatter={(v,n)=>[fmt(v),n]}/></PieChart></ResponsiveContainer><div><b>{fmt(healthMatchedGroups)}</b><span>of {fmt(healthControlGroups)} controls matched</span></div></div><div className="rr-health-stats"><div><i className="dot-green"/><span>Matched control groups</span><b>{fmt(healthMatchedGroups)}</b></div><div><i className="dot-amber"/><span>Exception control groups</span><b>{fmt(healthExceptionGroups)}</b></div><div><i className="dot-red"/><span>Transaction count mismatch groups</span><b>{fmt(countMismatch)}</b></div><div><i className="dot-blue"/><span>Approved-rule transactions (rows)</span><b>{fmt(approvedTransactions)}</b></div></div></div>
+        <div className="rr-card-head"><div><span className="rr-overline">RECONCILIATION HEALTH</span><h3>Overall control group outcome</h3><p>{allSourceRateAvailable ? `All-source control KPI: ${(summary?.all_source_control_included_categories || []).join(' + ') || 'current-period ready sources'}. Women CSP Rule 24 is shown separately.` : overallRateAvailable ? 'Core control KPI: transaction + Rural controls. DFS and other supplemental sources are shown separately unless included in the all-source KPI.' : 'Transaction-only control KPI; supplemental control sources are not currently ready.'}</p><small className="rr-muted">Adding a rule or uploading a source does not automatically increase the match rate: a control counts as matched only when the current-period source comparison satisfies that category’s matching rule.</small></div></div>
+        <div className="rr-health-layout"><div className="rr-donut"><ResponsiveContainer width="100%" height={190}><PieChart><Pie data={[{name:'Reconciled',value:healthMatchedGroups},{name:'Exceptions',value:healthExceptionGroups}]} innerRadius={61} outerRadius={80} paddingAngle={3} dataKey="value"><Cell fill="#0f766e"/><Cell fill="#f59e0b"/></Pie><Tooltip formatter={(v,n)=>[fmt(v),n]}/></PieChart></ResponsiveContainer><div><b>{displayedHealthRate.toFixed(1)}%</b><span>{allSourceRateAvailable ? 'all included source controls' : overallRateAvailable ? 'transactions + Rural controls' : 'transaction controls'}</span></div></div><div className="rr-health-stats"><div><i className="dot-green"/><span>Matched control groups</span><b>{fmt(healthMatchedGroups)}</b></div><div><i className="dot-amber"/><span>Exception control groups</span><b>{fmt(healthExceptionGroups)}</b></div><div><i className="dot-red"/><span>Transaction count mismatch groups</span><b>{fmt(countMismatch)}</b></div><div><i className="dot-blue"/><span>Approved-rule transactions (rows)</span><b>{fmt(approvedTransactions)}</b></div></div></div>
       </div>
     </section>
 
@@ -1126,7 +1084,6 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
     <WomenCspIncentivePanel historicalData={historicalWomenCspIncentive} viewingHistory={viewingHistory} />
     <PassbookPrintingPanel data={passbookCommission} viewingHistory={viewingHistory} />
     <MatmIncentivePanel historicalData={viewingHistory ? matmCommission : null} viewingHistory={viewingHistory} />
-    </details>
   </div>;
 }
 
