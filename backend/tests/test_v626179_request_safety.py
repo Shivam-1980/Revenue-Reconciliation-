@@ -15,7 +15,7 @@ def test_health_has_security_headers_and_stays_compatible():
 def test_api_version_reports_safety_baseline():
     response = client.get('/api/version')
     assert response.status_code == 200
-    assert response.json()['version'] == '62.6.216-ui-security-speed'
+    assert response.json()['version'] == '62.6.217-prod-audited'
 
 
 def test_oversized_request_is_rejected_before_route_execution(monkeypatch):

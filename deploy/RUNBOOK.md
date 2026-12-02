@@ -105,7 +105,8 @@ To handle more organisations or more users, add stacks (section 8) rather than a
   if nginx fails to start, add `DAC_OVERRIDE` and report it.
 - **Backups off the server.** The api image contains `rsync` and `ssh`; `rclone` is not included, and the backup container exits at start when the
   first word of `BACKUP_SYNC_CMD` is missing. Nothing is copied after a failed backup.
-- **TODO Python 3.10.** The images use `python:3.10-slim-bookworm`, which is near end of life. Moving to 3.12 needs re-pinned
-  `requirements.txt` and a full test run; this could not be done or tested here.
-- **TODO image digests.** Base images are pinned by minor tag (`python:3.10`, `node:22`, `nginx:1.27`, `postgres:16`), not by digest. Pin
+- **Python 3.12 (done on Windows, image not built).** The images now use `python:3.12-slim-bookworm`. `requirements.txt` installs unchanged on 3.12, the
+  full backend suite passes on 3.12 (589 passed, 8 skipped) and a real September run gives the same output as on 3.10. The Docker image itself has not
+  been built here, so check that every wheel (notably `pgserver`) installs on the first build.
+- **TODO image digests.** Base images are pinned by minor tag (`python:3.12`, `node:22`, `nginx:1.27`, `postgres:16`), not by digest. Pin
   `@sha256:...` digests after the first successful build on your server.

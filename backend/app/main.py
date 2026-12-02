@@ -249,7 +249,7 @@ class AuthEnforcementMiddleware(BaseHTTPMiddleware):
 # Successful calls to these routes change the workspace; the database is synced afterwards.
 DB_SYNC_TRIGGERS = ("/api/upload/", "/api/reconciliation/run", "/api/reconciliation/history/", "/api/workspace/")  # /api/agent/v1/sync is synchronous
 
-app=FastAPI(docs_url=None if APP_ENV in {"production", "hosted"} else "/docs", redoc_url=None, openapi_url=None if APP_ENV in {"production", "hosted"} else "/openapi.json", title="Revenue Reconciliation API",version="62.6.216-ui-security-speed",default_response_class=StrictJSONResponse)
+app=FastAPI(docs_url=None if APP_ENV in {"production", "hosted"} else "/docs", redoc_url=None, openapi_url=None if APP_ENV in {"production", "hosted"} else "/openapi.json", title="Revenue Reconciliation API",version="62.6.217-prod-audited",default_response_class=StrictJSONResponse)
 platform_security.initialize_platform_db()
 database.init_schema()
 security_core.initialize_security_schema()
@@ -418,4 +418,4 @@ def clear_current_workspace_data(request: Request):
         raise HTTPException(status_code=500, detail="Could not clear current workspace data. Details are in backend_runtime.log.")
 
 @app.get("/api/version")
-def version(): return {"version":"62.6.216-ui-security-speed","source":"current-uploaded-files","ai_harness":"2.0.0-phase2-investigation-agent","platform_auth":"sqlite_local_or_postgres_metadata","platform_jobs":"durable_queue_foundation","two_factor":"none","read_only":READ_ONLY,"single_org":SINGLE_ORG}
+def version(): return {"version":"62.6.217-prod-audited","source":"current-uploaded-files","ai_harness":"2.0.0-phase2-investigation-agent","platform_auth":"sqlite_local_or_postgres_metadata","platform_jobs":"durable_queue_foundation","two_factor":"none","read_only":READ_ONLY,"single_org":SINGLE_ORG}

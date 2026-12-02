@@ -63,7 +63,7 @@ cd /d "%ROOT%"
 echo [3/6] Checking backend service before workspace initialization...
 curl.exe -k -fsS --max-time 2 %API%/health >nul 2>&1
 if not errorlevel 1 (
-  curl.exe -k -fsS --max-time 2 %API%/api/version | findstr /C:"62.6.216-ui-security-speed" >nul 2>&1
+  curl.exe -k -fsS --max-time 2 %API%/api/version | findstr /C:"62.6.217-prod-audited" >nul 2>&1
   if not errorlevel 1 (
     echo Existing Revenue Reconciliation backend matches V62.6.216; preserving current uploads and reusing it.
     goto BACKEND_READY

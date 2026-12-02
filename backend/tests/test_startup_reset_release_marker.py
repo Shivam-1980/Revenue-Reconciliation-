@@ -11,7 +11,7 @@ def test_clean_release_does_not_bundle_an_initialization_marker():
     match = re.search(r"VERSION\s*=\s*['\"]([^'\"]+)", script)
     assert match is not None
     version = match.group(1)
-    assert version == "62.6.216-ui-security-speed"
+    assert version == "62.6.217-prod-audited"
 
 
 def test_startup_reset_runs_after_venv_creation_and_package_install():

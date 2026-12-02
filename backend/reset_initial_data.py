@@ -9,7 +9,7 @@ import json
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / 'app' / 'data'
-VERSION = '62.6.216-ui-security-speed'
+VERSION = '62.6.217-prod-audited'
 MARKER = ROOT.parent / '.eko_reconciliation_initialized_version'
 
 

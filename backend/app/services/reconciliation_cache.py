@@ -11,7 +11,7 @@ CACHE_META = CACHE_DIR / 'reconciliation_cache_meta.json'
 _LOCK = threading.Lock()
 
 
-RECONCILIATION_ENGINE_VERSION = '62.6.216-ui-security-speed'
+RECONCILIATION_ENGINE_VERSION = '62.6.217-prod-audited'
 
 _HASH_MEMO = {}
 _HASH_MEMO_LOCK = threading.Lock()

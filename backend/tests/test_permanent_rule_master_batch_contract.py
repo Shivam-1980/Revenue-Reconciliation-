@@ -19,4 +19,4 @@ def test_missing_batch_id_is_not_treated_as_same_batch():
 
 def test_reconciliation_cache_version_invalidates_older_engine_results():
     from app.services.reconciliation_cache import RECONCILIATION_ENGINE_VERSION
-    assert RECONCILIATION_ENGINE_VERSION == "62.6.216-ui-security-speed"
+    assert RECONCILIATION_ENGINE_VERSION == "62.6.217-prod-audited"

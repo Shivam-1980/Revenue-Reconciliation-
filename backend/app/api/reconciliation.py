@@ -263,6 +263,9 @@ def rural_commission():
         return {'available':False,'status':'RURAL_CSP_SOURCE_REQUIRED','message':'Upload the current-period Rural CSP list with Total Login Day (<month>).','summary':{},'rows':[]}
     try:
         cm=pd.read_csv(CM,low_memory=False) if CM.exists() else pd.DataFrame()
+        if cm.empty or 'csp_id' not in cm.columns:
+            # Rural roster uploaded before the BC report: say what is missing instead of failing with a server error.
+            return {'available':False,'status':'BC_REPORT_REQUIRED','message':'Upload the current-period BC commission report to reconcile Rural Commission.','summary':{},'rows':[]}
         return _json_safe_rural(reconcile_rural_commission(cm,transaction_month=transaction_month))
     except Exception as exc:
         logger.exception('Rural commission failed')

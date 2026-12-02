@@ -1,6 +1,6 @@
 # API + worker + backup image. Build from the project root:  docker build -f backend/Dockerfile -t eko-recon-api .
-# TODO: Python 3.10 reaches end of life; moving to 3.12 needs re-pinned requirements (see deploy/RUNBOOK.md). Pin by digest too.
-FROM python:3.10-slim-bookworm
+# Python 3.12: requirements.txt installs unchanged on 3.12 and the full backend test suite passes there (see deploy/RUNBOOK.md). TODO: pin by digest after the first build.
+FROM python:3.12-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

@@ -29,5 +29,5 @@ def test_start_launcher_checks_running_backend_before_resetting_workspace():
     assert reuse_branch < reset_call
     assert 'goto BACKEND_READY' in launcher[reuse_branch:reset_call]
     assert 'Current workspace data has NOT been reset.' in launcher
-    assert '62.6.216-ui-security-speed' in launcher
+    assert '62.6.217-prod-audited' in launcher
     assert 'serving a different Revenue Reconciliation version' in launcher

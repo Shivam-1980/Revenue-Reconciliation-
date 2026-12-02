@@ -334,6 +334,7 @@ def summary():
         rural_master = pd.DataFrame()
     txmeta=meta.get('transactions') or {}; cmmeta=meta.get('commission') or {}
     from app.services.control_population import transaction_population_mask
+    from app.services.recon_scorecard import compute_scorecard
     population_mask=transaction_population_mask(tx)
     population_tx=tx.loc[population_mask].copy()
     applied=int(pd.to_numeric(population_tx.get('rate_rule_applied'),errors='coerce').fillna(0).sum()) if 'rate_rule_applied' in population_tx else 0
@@ -860,6 +861,7 @@ def summary():
       'expected_commission_uncovered_transactions':unresolved_tx,
       'actual_commission':round(actual,2) if actual is not None else None,
       'actual_comparable_commission':round(actual,2) if actual is not None else None,
+      'scorecard':compute_scorecard(r),
       'comparable_variance':round(full_population_variance,2) if full_population_variance is not None else (round(comparable_gap_value,2) if comparable_gap_value is not None else None),
       'actual_comparable_commission_complete':bool(actual is not None),
       'actual_transaction_activity_commission':round(activity_actual,2),
@@ -966,7 +968,9 @@ def summary():
       'rate_master_source':rm,
       'rate_rule_applied_transactions':applied,
       'fully_comparable_transactions':int(pd.to_numeric(population_tx.loc[population_tx.settlement_rule_approved.astype('boolean').fillna(False),'successful_transactions'],errors='coerce').fillna(0).sum()) if 'settlement_rule_approved' in population_tx.columns else 0,
-      'rate_rule_coverage':round(applied/eligible*100,2) if eligible else 0,
+      # Coverage = successful source transactions that have a rule / all successful source transactions. The numerator must
+      # not include PMJJBY/PMSBY supplemental counts (they are not part of the successful-transaction file), or it exceeds 100%.
+      'rate_rule_coverage':min(100.0,round(int(pd.to_numeric(base_tx.get('rate_rule_applied'),errors='coerce').fillna(0).sum())/eligible*100,2)) if eligible and 'rate_rule_applied' in base_tx else 0,
       'settlement_rule_coverage':round(settlement_applied/eligible*100,2) if eligible else 0,
       'rate_rule_pending_transactions':pending_rows,
       'ambiguous_rate_transactions':ambiguous_tx,

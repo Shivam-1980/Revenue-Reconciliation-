@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_startup_reset_clears_month_specific_sources_on_release_upgrade():
     source = (ROOT / 'reset_initial_data.py').read_text(encoding='utf-8')
-    assert "VERSION = '62.6.216-ui-security-speed'" in source
+    assert "VERSION = '62.6.217-prod-audited'" in source
     assert 'Upload fresh current-period sources to reconcile.' in source
     assert 'latest_transactions.csv' in source
     assert 'latest_commission.csv' in source

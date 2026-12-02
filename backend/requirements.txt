@@ -1,4 +1,4 @@
-# Pinned to the versions the backend test suite was verified with (Python 3.10).
+# Pinned to the versions the backend test suite was verified with (Python 3.10 and 3.12: identical results on both).
 fastapi==0.162.0
 uvicorn[standard]==0.54.0
 pandas==2.3.3
