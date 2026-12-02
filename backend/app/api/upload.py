@@ -1367,6 +1367,8 @@ async def dfs_incentive(file:UploadFile=File(...),sheet_name:Optional[str]=Form(
         # A blank CSP name must not silently discard a valid official CSP ID.
         # Rows with neither ID nor name are blank/footer rows and are excluded.
         identity_present = df['csp_id'].astype(str).str.strip().ne('') | df['csp_name'].astype(str).str.strip().ne('')
+        # CSPs listed without any slab earned no DFS incentive; they are not rows to reconcile, but the count is reported so nothing disappears silently.
+        blank_slab_ignored=int((identity_present & (df['slab'].isna() | df['slab'].eq(''))).sum())
         df=df[df['slab'].notna() & df['slab'].ne('') & identity_present].copy()
         # A source row whose legacy 'Total Login Day' field contains a number rather than a CSP ID is retained as unresolved; it must not be falsely matched as a CSP.
         df.loc[~df['csp_id'].str.match(r'^1A85\d{4}$',na=False),'csp_id']=''
@@ -1388,7 +1390,7 @@ async def dfs_incentive(file:UploadFile=File(...),sheet_name:Optional[str]=Form(
         meta={'filename':file.filename,'sha256':sha,'sheet_name':chosen,'periods':periods,'rows':len(out),'mapped_columns':mapped,'rates':DFS_RATES,'parser_version':'dfs-incentive-v3-global-identity-safety-2026-10'}
         DFS_META.write_text(json.dumps(meta,indent=2),encoding='utf-8')
         clear_cache()
-        return _response({'file_type':'dfs_incentive','filename':file.filename,'sheet_name':chosen,'saved':True,'validation':{'valid':True,'rows':len(out),'periods':periods,'mapped_columns':mapped,'slab_rates':DFS_RATES,'expected_total':round(float(out['expected_incentive'].sum()),2),'source_rows_without_official_csp_id':int(out['csp_id'].astype(str).str.strip().eq('').sum()),'identity_warning':'Rows without official CSP IDs require a separate approved CSP ID mapping; name fallback is allowed only when the name is globally unique in the full BC report.','parser_version':'dfs-incentive-v3-global-identity-safety-2026-10','rule_matrix':DFS_RULE_MATRIX,'note':'Monthly extra incentive rates are applied deterministically. Slab-4 is ₹2,200. Scheme targets and average-balance multipliers are preserved in the permanent rule matrix; slab eligibility is not inferred without current-period scheme counts.'}})
+        return _response({'file_type':'dfs_incentive','filename':file.filename,'sheet_name':chosen,'saved':True,'validation':{'valid':True,'rows':len(out),'periods':periods,'mapped_columns':mapped,'slab_rates':DFS_RATES,'expected_total':round(float(out['expected_incentive'].sum()),2),'source_rows_without_official_csp_id':int(out['csp_id'].astype(str).str.strip().eq('').sum()),'source_rows_blank_slab_ignored':blank_slab_ignored,'identity_warning':'Rows without official CSP IDs require a separate approved CSP ID mapping; name fallback is allowed only when the name is globally unique in the full BC report.','parser_version':'dfs-incentive-v3-global-identity-safety-2026-10','rule_matrix':DFS_RULE_MATRIX,'note':'Monthly extra incentive rates are applied deterministically. Slab-4 is ₹2,200. Scheme targets and average-balance multipliers are preserved in the permanent rule matrix; slab eligibility is not inferred without current-period scheme counts.'}})
     except HTTPException: raise
     except Exception as e: log.exception('DFS incentive upload failed'); raise HTTPException(400,f'DFS incentive upload failed: {_user_message(e)}')
 

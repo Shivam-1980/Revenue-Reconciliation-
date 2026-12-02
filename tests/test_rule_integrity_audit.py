@@ -54,7 +54,7 @@ def test_mini_statement_cap_is_evidence_gated_without_account_id():
 
 def test_api_version_is_release_version_without_internal_rule_number():
     data=TestClient(app).get('/api/version').json()
-    assert data['version']=='62.6.164-clean-state-every-start'
+    assert data['version']=='62.6.217-prod-audited'
     assert 'rule-9' not in data['version'].lower()
 
 def test_every_catalog_rule_is_present_in_executable_master_and_status_is_preserved():

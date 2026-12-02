@@ -32,7 +32,7 @@ def test_dashboard_exposes_transaction_amount_and_penalty_controls():
 def test_api_version_matches_v62_package():
     client = TestClient(app)
     data = client.get("/api/version").json()
-    assert data.get("version") == "62.6.164-clean-state-every-start"
+    assert data.get("version") == "62.6.217-prod-audited"
 
 
 
@@ -65,4 +65,4 @@ def test_api_health_and_release_version_smoke():
     assert health.json().get("status") == "healthy"
     version = client.get("/api/version")
     assert version.status_code == 200
-    assert version.json().get("version") == "62.6.164-clean-state-every-start"
+    assert version.json().get("version") == "62.6.217-prod-audited"

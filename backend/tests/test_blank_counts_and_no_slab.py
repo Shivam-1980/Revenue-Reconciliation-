@@ -40,6 +40,15 @@ def test_dfs_no_slab_is_kept_with_zero_expected(monkeypatch, tmp_path):
     assert dict(zip(df["slab"], df["expected_incentive"])) == {"SLAB-3": 1800.0, "NO SLAB": 0.0}
 
 
+def test_dfs_rows_with_blank_slab_are_counted_not_silently_dropped(monkeypatch, tmp_path):
+    """A CSP listed with no slab and no login days earned no DFS incentive: it is not reconciled, but the upload reports how many."""
+    _workspace(monkeypatch, tmp_path)
+    csv = "\n".join(["S.No,CSP ID,CSP Name,Total Login Days Oct'26,Oct'26 Slab", "1,1A850247,A,29,Slab-3", "2,1A850285,B,,", "3,1A850296,C,,"]) + "\n"
+    out = _up(upload_api.dfs_incentive, "DFS_Oct26.csv", csv)
+    assert out["validation"]["rows"] == 1
+    assert out["validation"]["source_rows_blank_slab_ignored"] == 2
+
+
 def test_dfs_unknown_slab_label_is_still_rejected(monkeypatch, tmp_path):
     _workspace(monkeypatch, tmp_path)
     csv = "S.No,CSP ID,CSP Name,Total Login Days Oct'26,Oct'26 Slab\n1,1A850247,A,29,Slab-9\n"
