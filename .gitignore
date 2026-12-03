@@ -4,6 +4,7 @@
 !.env.example
 !.env.hosted.example
 !.env.platform.example
+!.env.production.example
 local_secrets.json
 *.pem
 *.key
