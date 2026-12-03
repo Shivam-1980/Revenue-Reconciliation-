@@ -11,6 +11,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
+from app.response_cache import ResponseCacheMiddleware
 import hmac
 from app.api import upload
 from app.api import source_data,reconciliation,dashboard,processing,audit,operational,ai_harness,platform_jobs,agent_gateway,tenant_business,reconciliation_history
@@ -320,6 +321,8 @@ async def read_only_guard(request: Request, call_next):
 
 # Middleware stack, innermost first (each add_middleware wraps the previous ones). The two guards sit INSIDE the CORS and
 # security-header layers, so their 403/503 refusals carry those headers and the browser can read them.
+# Innermost: runs only after the sign-in check, and answers repeated heavy GETs from memory (see app/response_cache.py).
+app.add_middleware(ResponseCacheMiddleware)
 app.add_middleware(SessionMiddleware, secret_key=security_core.get_secret("PLATFORM_SESSION_SECRET"), same_site="lax", https_only=APP_ENV in {"production", "hosted"}, max_age=600)
 app.add_middleware(AuthEnforcementMiddleware)
 app.add_middleware(BaseHTTPMiddleware, dispatch=hosted_mode_guard)

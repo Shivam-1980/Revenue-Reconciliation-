@@ -48,7 +48,34 @@ On Linux (Docker) the problem does not exist.
 
 ## Not covered
 
-* More than one uvicorn worker (the compose file uses one) and response caching were not tried; they are the way to get past
-  1 request per second.
+* More than one uvicorn worker (the compose file uses one) was not tried. The numbers in this section ("Result") are from before
+  the response cache; the section "After the fix" has the numbers with it.
 * The Docker stack was only started on a CI runner, not loaded.
 * All data is from the three uploaded months; a much larger month will take longer to upload and reconcile.
+
+## After the fix: answers kept in memory
+
+The slow part was that every user made the server rebuild the same large answers (summary 2.2 s, exceptions 0.8 s, CSP table
+0.7 s, ...). `app/response_cache.py` now builds each answer once per data version and serves the stored bytes after that.
+
+* It is added inside the sign-in check, so an answer is only ever handed to a signed-in user; the key includes the
+  organisation, the path and the query string.
+* It forgets everything when any upload, run, restore or clear happens, or when a source/result file changes on disk (also
+  when another worker changed it). Checked on a live server: summary served from memory, workspace cleared, the next
+  request got the fresh "no data" answer instead of the stored one.
+* All 14 cached answers were compared byte for byte with the uncached ones: 0 differences.
+* `EKO_RESPONSE_CACHE=0` switches it off.
+
+Same load, same server (one worker), users who never stop clicking, 40 seconds per level. All requests returned 200.
+
+| Users | median before | median after | slowest 5% before | slowest 5% after | requests per second |
+|---|---|---|---|---|---|
+| 1 | 0.8 s | 9 ms | 3.0 s | 0.27 s | 0.7 to 5 |
+| 10 | 3.8 s | 13 ms | 22.5 s | 54 ms | 1.2 to 57 |
+| 25 | 14.4 s | 35 ms | 52.1 s | 0.12 s | 1.0 to 121 |
+| 50 | 26.7 s | 0.20 s | 83.4 s | 0.34 s | 0.9 to 125 |
+| 100 | 80.4 s | 0.58 s | 142 s | 0.77 s | 0.9 to 116 |
+
+The first request after a change still pays the full price once (about 2 s for the summary); a month's own reconciliation run
+is not made faster by this. In this test all simulated users shared one sign-in, so the per-user limit of 1,200 requests a
+minute was lifted for the test server only.
