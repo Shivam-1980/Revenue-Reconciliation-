@@ -80,7 +80,8 @@ def _resolve_backup_path(path) -> Path:
     p = Path(path)
     if p.is_absolute():
         return p
-    if ".." in p.parts or len(p.parts) != 1 or p.name in ("", "."):
+    # A backslash is a folder separator on Windows but an ordinary character on Linux: refuse it everywhere so one rule holds on both.
+    if ".." in p.parts or len(p.parts) != 1 or p.name in ("", ".") or "\\" in str(path) or "/" in str(path):
         raise ValueError("Backup name must be a plain file name inside the backup folder (no folders or '..').")
     folder = backup_dir().resolve()
     resolved = (folder / p.name).resolve()

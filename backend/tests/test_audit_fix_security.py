@@ -296,7 +296,7 @@ def test_login_purges_old_sessions_and_throttle_rows(env):
     old = int(time.time()) - 3 * 86400
     _sql(env, "INSERT INTO auth_sessions(id_hash,user_id,csrf_token,created_at,last_seen,expires_at,revoked) VALUES('old','u-op','c',?,?,?,0)", (old, old, old + 10))
     _sql(env, "INSERT INTO auth_login_throttle(email,failed_count,locked_until,updated_at) VALUES('x|1',3,0,?)", (old,))
-    sc._last_purge = 0.0
+    sc._last_purge = float("-inf")
     _login(TestClient(app))
     assert not _sql(env, "SELECT 1 FROM auth_sessions WHERE id_hash='old'") and not _sql(env, "SELECT 1 FROM auth_login_throttle WHERE email='x|1'")
 

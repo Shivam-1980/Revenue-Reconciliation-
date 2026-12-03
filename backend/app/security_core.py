@@ -180,7 +180,7 @@ def _clear_failures(conn, key):
     conn.execute("DELETE FROM auth_login_throttle WHERE email=?", (key,))
 
 
-_last_purge = 0.0
+_last_purge = float("-inf")   # monotonic() can be small right after a boot, so 0.0 would delay the first purge
 
 
 def purge_expired(conn, now: int, force: bool = False):
