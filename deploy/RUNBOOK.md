@@ -12,10 +12,12 @@ Browser --https--> host nginx (TLS) --> web container (nginx: dashboard + /api p
                                             '--> backup (daily encrypted backup, optional copy off the server)
 ```
 
-> **Not tested on this build machine.** The machine used to prepare these files has neither Docker nor Linux, so the images
-> were *not built or started here*. The Python changes were tested (full test suite, August/September numbers unchanged),
-> the dashboard was built, and the configuration files were checked for syntax. Do the first deployment on a test
-> server and run section 7 (checks) before using it for real.
+> **Tested on a real Linux runner, not yet on your server.** The machine used to prepare these files has neither Docker nor Linux, but
+> every push runs GitHub Actions (`.github/workflows/ci.yml`) on Ubuntu: the backend tests on Python 3.12, the frontend tests and build,
+> `pip-audit` and `npm audit`, a build of both Docker images, and a start of the whole compose stack (database, api, worker, backup,
+> web) with a request through nginx. That proves the images build and the stack starts. It does not test your domain, TLS,
+> Google sign-in, real data volume or backups off the server: do the first deployment on a test server and run section 7 (checks)
+> before using it for real.
 
 ## 1. One-time server preparation
 1. Docker Engine + the compose plugin, and nginx, are installed (you have these).
@@ -107,6 +109,6 @@ To handle more organisations or more users, add stacks (section 8) rather than a
   first word of `BACKUP_SYNC_CMD` is missing. Nothing is copied after a failed backup.
 - **Python 3.12 (done on Windows, image not built).** The images now use `python:3.12-slim-bookworm`. `requirements.txt` installs unchanged on 3.12, the
   full backend suite passes on 3.12 (589 passed, 8 skipped) and a real September run gives the same output as on 3.10. The Docker image itself has not
-  been built here, so check that every wheel (notably `pgserver`) installs on the first build.
+  been built on this Windows machine, but the CI job builds them on Linux; all pinned wheels, including `pgserver`, have manylinux builds.
 - **TODO image digests.** Base images are pinned by minor tag (`python:3.12`, `node:22`, `nginx:1.27`, `postgres:16`), not by digest. Pin
   `@sha256:...` digests after the first successful build on your server.
