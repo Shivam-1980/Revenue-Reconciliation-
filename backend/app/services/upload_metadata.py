@@ -1,4 +1,5 @@
 import json, os, shutil, threading, uuid
+from app.fs_util import replace_with_retry
 from pathlib import Path
 from datetime import datetime, timezone
 BASE_DIR=Path(__file__).resolve().parents[1]; META=BASE_DIR/'data'/'upload_metadata.json'
@@ -42,7 +43,7 @@ def _write(data):
     tmp=META.with_name(f'{META.name}.{os.getpid()}.{threading.get_ident()}.tmp')
     try:
         tmp.write_text(json.dumps(data,indent=2),encoding='utf-8')
-        os.replace(tmp,META)
+        replace_with_retry(tmp,META)
     finally:
         try: tmp.unlink()
         except FileNotFoundError: pass

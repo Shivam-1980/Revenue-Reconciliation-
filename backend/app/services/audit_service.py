@@ -2,6 +2,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 import hashlib, json, os, threading, time, uuid
 import pandas as pd
+from app.fs_util import replace_with_retry
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 AUDIT_DIR = BASE_DIR / 'data' / 'audit'
@@ -150,7 +151,7 @@ def create_run_record(tx_path, cm_path, rm_path, metadata, result, status='COMPL
             df = pd.concat([old, df], ignore_index=True)
         tmp = AUDIT_LOG.with_name(AUDIT_LOG.name + '.' + uuid.uuid4().hex[:6] + '.tmp')
         df.to_csv(tmp, index=False)
-        os.replace(tmp, AUDIT_LOG)
+        replace_with_retry(tmp, AUDIT_LOG)
     return record
 
 

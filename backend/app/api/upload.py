@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 import pandas as pd
 from app.services import excel_io
+from app.fs_util import replace_with_retry
 from fastapi import APIRouter,UploadFile,File,Form,HTTPException
 from starlette.concurrency import run_in_threadpool
 from app import xlsx_scan
@@ -119,7 +120,7 @@ def _atomic_csv(df, path):
     path=Path(path); tmp=path.with_name(f'{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
     try:
         df.to_csv(tmp,index=False)
-        os.replace(tmp,path)
+        replace_with_retry(tmp,path)
     finally:
         try: tmp.unlink()
         except FileNotFoundError: pass
