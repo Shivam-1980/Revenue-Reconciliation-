@@ -75,3 +75,40 @@ jobs:
         run: |
           cp .env.production.example .env
           docker compose config -q
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [docker-images]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the whole stack (database, api, worker, backup, web) with throw-away secrets
+        run: |
+          cp .env.production.example .env
+          sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 16)/" .env
+          sed -i "s/^PLATFORM_SESSION_SECRET=.*/PLATFORM_SESSION_SECRET=$(openssl rand -hex 32)/" .env
+          sed -i "s/^PLATFORM_TOKEN_SECRET=.*/PLATFORM_TOKEN_SECRET=$(openssl rand -hex 32)/" .env
+          sed -i "s/^EKO_ENCRYPTION_KEY=.*/EKO_ENCRYPTION_KEY=$(openssl rand -hex 32)/" .env
+          docker compose up -d --build
+      - name: Wait for the api to report ready
+        run: |
+          for i in $(seq 1 60); do
+            state=$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q api)" 2>/dev/null || echo none)
+            echo "api health: $state"
+            [ "$state" = healthy ] && exit 0
+            sleep 5
+          done
+          exit 1
+      - name: The web page and the API answer through nginx
+        run: |
+          curl -fsS -o /dev/null -w "web page: HTTP %{http_code}
+" http://127.0.0.1:8080/
+          curl -fsS http://127.0.0.1:8080/api/auth/session
+      - name: Show container logs when something failed
+        if: failure()
+        run: |
+          docker compose ps | tail -12
+          echo "::error title=Container logs::$(docker compose logs --no-color --tail 25 2>&1 | cut -c1-220 | paste -sd'|' - | cut -c1-6000)"
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v
