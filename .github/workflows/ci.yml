@@ -19,7 +19,13 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - run: pip install -r backend/requirements.txt pytest
-      - run: python -m pytest -q
+      - name: Backend tests
+        run: |
+          set -o pipefail
+          python -m pytest -q -rfE --tb=short 2>&1 | tee pytest.log
+      - name: Name the failing tests (visible without a login)
+        if: failure()
+        run: echo "::error title=Failing tests::$(grep -E '^(FAILED|ERROR) ' pytest.log | head -15 | cut -c1-230 | paste -sd ';' -)"
 
   frontend-build:
     runs-on: ubuntu-latest
@@ -32,6 +38,8 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
+        working-directory: frontend
+      - run: npm test
         working-directory: frontend
       - run: npm run build
         working-directory: frontend

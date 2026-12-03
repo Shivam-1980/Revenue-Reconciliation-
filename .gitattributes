@@ -4,3 +4,6 @@
 deploy/nginx/** text eol=lf
 Dockerfile text eol=lf
 docker-compose.yml text eol=lf
+# Windows launchers must keep CRLF on every platform (a Linux checkout otherwise gets LF and cmd.exe label jumps can break).
+*.bat text eol=crlf
+*.cmd text eol=crlf

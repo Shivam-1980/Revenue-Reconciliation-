@@ -1,0 +1,63 @@
+// A tiny in-memory stand-in for the API. All values are synthetic: no real CSP, amount or bank figure appears in the repository.
+const ok = (body, status = 200) => ({
+  ok: status < 400, status, headers: { get: () => "application/json" },
+  json: async () => body, text: async () => JSON.stringify(body), clone() { return this; },
+});
+
+export const summary = {
+  successful_transactions: 1200, total_successful_transactions: 1200, transaction_amount: 5000000,
+  matched_groups: 60, count_matched_groups: 60, count_mismatch_groups: 20, count_control_groups: 80, reconciliation_groups_compared: 100,
+  missing_commission_groups: 3, rate_master_missing_groups: 2, unmapped_groups: 1, bc_only_transaction_groups: 0, shortfall_groups: 5, excess_groups: 2,
+  reconciliation_rate: 75, count_match_rate: 75, financial_match_rate: 70,
+  expected_commission_comparable: 100000, verified_expected_commission: 100000, actual_comparable_commission: 98000, comparable_variance: 2000,
+  bc_reported_gross_commission: 110000, bc_report_total_commission: 110000, penalty_amount: 2000,
+  penalty_assessment: { amount: 2000, rows: 2, status: "Calculated from BC source", source: "BC.xlsx", is_verified: true },
+  upload_sources: {}, product_wise_commission: [], settlement_rule_coverage: 95, rate_rule_coverage: 98,
+};
+export const cspRows = [1, 2, 3].map((n) => ({
+  csp_id: `1A85000${n}`, successful_transactions: 100 * n, transaction_amount: 100000 * n, report_base: 100 * n,
+  expected_commission: 1000 * n, verified_expected_commission: 1000 * n, actual_commission: 990 * n, variance: 10 * n, financial_gap: 10 * n,
+  count_variance: 0, exception_groups: 0,
+}));
+const t = (type, tx, base, exp, act) => ({
+  transaction_type: type, mapping_confidence: "EXACT", expected_calculation_status: "CALCULATED", successful_transactions: tx, transaction_amount: tx * 100,
+  report_base: base, bc_report_base_overlap: base, bc_report_base_total: base, expected_commission: exp, verified_expected_commission: exp,
+  actual_commission: act, financial_gap: exp - act, variance: exp - act, count_variance: tx - base,
+});
+export const typeRows = [t("CASH WITHDRAWAL", 500, 500, 5000, 5000), t("MONEY TRANSFER", 400, 380, 4000, 3800), t("RD OPEN", 2, 2, 20, 20)];
+export const exceptionRows = [{
+  csp_id: "1A850001", transaction_type: "MONEY TRANSFER", reconciliation_status: "SOURCE_COUNT_DIFFERENCE", successful_transactions: 400,
+  count_variance: 20, variance: 200, root_cause: "Count differs", recommended_action: "Review", severity: "Medium", investigation_status: "INVESTIGATE",
+}];
+
+export function installFakeBackend({ withData = true, upload = "ok" } = {}) {
+  const calls = [];
+  let ran = false;
+  window.fetch = globalThis.fetch = async (url, opts = {}) => {
+    const path = String(url).replace(/^https?:\/\/[^/]+/, "").split("?")[0];
+    const method = (opts.method || "GET").toUpperCase();
+    calls.push(`${method} ${path}`);
+    if (method === "POST" && path.startsWith("/api/upload/")) {
+      if (upload === "down") throw new TypeError("Failed to fetch");
+      return ok({ file_type: "matm_incentive", saved: true, validation: { valid: true, rows: 5 } });
+    }
+    if (path === "/api/auth/session") return ok({ signed_in: true, user: { email: "tester@example.invalid", role: "super_admin" }, csrf_token: "t" });
+    if (path === "/api/workspace/clear-current-data") return ok({ status: "cleared" });
+    if (path === "/api/reconciliation/history") return ok({ periods: [], count: 0 });
+    if (path === "/api/reconciliation/run") { ran = true; return ok({ run_id: "run-1", month_saved: { saved: true, sources_saved_to_database: true } }); }
+    if (path === "/api/version") return ok({ version: "test" });
+    if (!withData && path.startsWith("/api/reconciliation")) return ok({ detail: "Upload both source files first." }, 400);
+    if (path === "/api/dashboard/summary") return withData ? ok(summary) : ok({ detail: "Upload both source files first." }, 400);
+    if (path === "/api/reconciliation/csp") return ok(cspRows);
+    if (path === "/api/reconciliation/transaction-type") return ok(typeRows);
+    if (path === "/api/reconciliation/exceptions") return ok(exceptionRows);
+    if (path === "/api/reconciliation/status") return ok({ ready_to_run: withData, sources_ready: withData, reconciliation_cached: withData && ran, transactions: !!withData, commission: !!withData });
+    if (path.startsWith("/api/audit/")) return ok({ detail: "No completed reconciliation run is recorded yet." }, 404);
+    if (path === "/api/operational/transactions") return ok({ rows: [], total: 0 });
+    if (path === "/api/reconciliation/time") return ok([]);
+    if (path === "/api/processing/mapping") return ok([]);
+    if (path === "/api/processing/summary") return ok({ success_rate: 99, mapped_transaction_type_rate: 98, non_successful_rows: 0, unmapped_transaction_type_rows: 0, total_rows: 1200, successful_rows: 1200 });
+    return ok({ available: false, rows: [], summary: {} });
+  };
+  return calls;
+}

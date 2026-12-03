@@ -1,0 +1,142 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installFakeBackend } from "./fakeBackend.js";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(check, what, timeout = 8000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    try { const v = check(); if (v) return v; } catch (e) { /* not there yet */ }
+    await sleep(50);
+  }
+  throw new Error(`Timed out waiting for ${what}`);
+}
+const main = () => document.querySelector("main");
+const text = () => (main()?.innerText ?? main()?.textContent ?? "");
+const click = (el) => el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+const filtersButton = () => [...document.querySelectorAll("button")].find((b) => /^\s*Filters/.test(b.textContent));
+const navTo = async (name) => {
+  const el = [...document.querySelectorAll("nav *, aside *")].find((e) => e.children.length === 0 && e.textContent.trim() === name);
+  expect(el, `sidebar item ${name}`).toBeTruthy();
+  click(el);
+  await sleep(300);
+};
+async function boot(opts) {
+  document.body.innerHTML = '<div id="root"></div>';
+  const calls = installFakeBackend(opts);
+  vi.resetModules();
+  await import("../src/main.jsx");
+  await until(() => main(), "the signed-in app to render");
+  return calls;
+}
+const runReconciliation = async () => {
+  const btn = await until(() => [...document.querySelectorAll("button")].find((b) => /Run Reconciliation/.test(b.textContent)), "Run Reconciliation button");
+  click(btn);
+  await until(() => /Financial control tower/.test(text()), "the dashboard after the run");
+};
+
+describe("dashboard", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => { document.body.innerHTML = ""; vi.restoreAllMocks(); });
+
+  it("shows the empty state, not an error, when nothing has been uploaded", async () => {
+    await boot({ withData: false });
+    await until(() => /Ready to reconcile/.test(text()), "empty-state heading");
+    expect(document.body.textContent).not.toMatch(/could not render/i);
+  });
+
+  it("keeps the current workspace on a page reload (clearing is an explicit, confirmed action)", async () => {
+    const calls = await boot({ withData: true });
+    await until(() => /Ready to reconcile|Financial control tower/.test(text()), "first screen");
+    await sleep(500);
+    expect(calls.some((c) => c.includes("clear-current-data"))).toBe(false);
+  });
+
+  it("renders the reconciliation dashboard with no NaN or undefined after a run", async () => {
+    await boot({ withData: true });
+    await runReconciliation();
+    const t = text();
+    expect(t).not.toMatch(/\b(NaN|undefined|\[object Object\]|Infinity)\b/);
+    expect(t).toMatch(/Complete transaction-type control/);
+  });
+
+  it("shows RD OPEN (never RD ACCOUNT) and the penalty line in the transaction-type table", async () => {
+    await boot({ withData: true });
+    await runReconciliation();
+    const rows = [...document.querySelectorAll(".rr-type-table tbody tr")].map((r) => r.textContent);
+    expect(rows.some((r) => r.includes("RD OPEN"))).toBe(true);
+    expect(rows.some((r) => r.includes("RD ACCOUNT"))).toBe(false);
+    expect(rows.some((r) => r.includes("PENALTY FOR CSP INACTIVITY") && r.includes("2,000"))).toBe(true);
+  });
+
+  it("has no Filters button on the Dashboard", async () => {
+    await boot({ withData: true });
+    await runReconciliation();
+    expect(filtersButton()).toBeUndefined();
+  });
+
+  it.each([
+    ["Transaction Analysis", 1],
+    ["CSP Analysis", 1],
+    ["Exception Center", 3],
+  ])("%s has its own filters (%i dropdowns)", async (page, selects) => {
+    await boot({ withData: true });
+    await runReconciliation();
+    await navTo(page);
+    const btn = await until(filtersButton, `${page} Filters button`);
+    click(btn);
+    const panel = await until(() => document.querySelector(".enterprise-filter select")?.closest(".enterprise-filter"), "filter panel");
+    expect(panel.querySelectorAll("select").length).toBe(selects);
+  });
+
+  it("every sidebar page renders without the error screen", async () => {
+    await boot({ withData: true });
+    await runReconciliation();
+    const names = [...new Set([...document.querySelectorAll("nav *, aside *")]
+      .filter((e) => e.children.length === 0 && e.textContent.trim().length > 2 && e.textContent.trim().length < 40)
+      .map((e) => e.textContent.trim()))].filter((n) => !["CONTROL CENTER", "OPERATIONS"].includes(n));
+    expect(names.length).toBeGreaterThanOrEqual(10);
+    for (const n of names) {
+      await navTo(n);
+      expect(document.body.textContent, `page ${n}`).not.toMatch(/could not render/i);
+    }
+  }, 60000);
+
+  describe("data upload", () => {
+    const pickFile = async (cardTitle) => {
+      await navTo("Data Upload");
+      const card = await until(() => [...document.querySelectorAll(".card, .upload-card, section, div")].filter((c) => c.querySelector("input[type=file]") && c.textContent.includes(cardTitle))
+        .sort((a, b) => a.textContent.length - b.textContent.length)[0], `${cardTitle} upload card`);
+      const input = card.querySelector("input[type=file]");
+      const file = new File(["a,b", "1,2"].map((l) => l + String.fromCharCode(10)), "mATM test.csv", { type: "text/csv" });
+      Object.defineProperty(input, "files", { value: [file], configurable: true });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      const btn = await until(() => [...card.querySelectorAll("button")].find((b) => /Upload & Validate/.test(b.textContent)), "Upload & Validate button");
+      click(btn);
+      return card;
+    };
+
+    it("shows the upload cards for every source", async () => {
+      await boot({ withData: false });
+      await navTo("Data Upload");
+      await until(() => document.querySelectorAll("input[type=file]").length >= 8, "the upload cards");
+      expect(text()).toMatch(/m-ATM Cash Transaction Incentive/);
+    });
+
+    it("accepts a file and shows the validation result", async () => {
+      await boot({ withData: false, upload: "ok" });
+      await pickFile("m-ATM Cash Transaction Incentive");
+      await until(() => /5 rows|validated|saved|Uploaded/i.test(text()), "the success message");
+      expect(text()).not.toMatch(/Upload failed/);
+    });
+
+    it("explains clearly when the backend is not reachable (the error users saw)", async () => {
+      await boot({ withData: false, upload: "down" });
+      await pickFile("m-ATM Cash Transaction Incentive");
+      await until(() => /Cannot connect to the Revenue Reconciliation backend/.test(text()), "the friendly connection message");
+      expect(text()).toMatch(/Upload failed/);
+    });
+  });
+});

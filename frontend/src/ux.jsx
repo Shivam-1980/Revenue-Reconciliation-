@@ -151,6 +151,7 @@ export function SecurityChecklist({ apiBase }) {
         const r = await fetch(`${apiBase}/api/database/security-posture`, { cache: "no-store" });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(r.status === 403 ? "Only administrators can see the security checklist." : (d.detail || "Checklist unavailable."));
+        if (!Array.isArray(d.checks)) throw new Error("Checklist unavailable.");
         if (live) setData(d);
       } catch (e) { if (live) setError(e.message || "Checklist unavailable."); }
     })();

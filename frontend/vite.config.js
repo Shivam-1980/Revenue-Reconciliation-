@@ -18,4 +18,9 @@ const https = flag("EKO_HTTPS") && fs.existsSync(path.join(certDir, "eko-local.c
   : undefined;
 
 // es2019 + safari14: older Safari lacks regex lookbehind, ?? etc.; esbuild transpiles the syntax down.
-export default defineConfig({ server: { https }, build: { target: ["es2019", "safari14"] } });
+export default defineConfig({
+  server: { https },
+  build: { target: ["es2019", "safari14"] },
+  // Frontend smoke tests (npm test): the real app is rendered in jsdom against a synthetic in-memory API.
+  test: { environment: "jsdom", setupFiles: ["./vitest.setup.js"], include: ["tests/**/*.test.{js,jsx}"], testTimeout: 20000 },
+});
