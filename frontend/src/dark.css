@@ -446,3 +446,4 @@
 :root[data-theme="dark"] .rr-fsum{border-top-color:#2a2f36}
 :root[data-theme="dark"] .rr-chip-x{background:rgba(20,184,166,.16);border-color:#14706a;color:#7fe0d6}
 :root[data-theme="dark"] .rr-chips button:disabled{opacity:.4}
+:root[data-theme="dark"] .rr-no-data-row{background:transparent}:root[data-theme="dark"] .rr-no-data-row td{color:#9aa6b5}:root[data-theme="dark"] .rr-no-data-row td b{color:#c4ccd6}

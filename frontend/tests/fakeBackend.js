@@ -12,7 +12,12 @@ export const summary = {
   expected_commission_comparable: 100000, verified_expected_commission: 100000, actual_comparable_commission: 98000, comparable_variance: 2000,
   bc_reported_gross_commission: 110000, bc_report_total_commission: 110000, penalty_amount: 2000,
   penalty_assessment: { amount: 2000, rows: 2, status: "Calculated from BC source", source: "BC.xlsx", is_verified: true },
-  upload_sources: {}, product_wise_commission: [], settlement_rule_coverage: 95, rate_rule_coverage: 98,
+  upload_sources: {}, product_wise_commission: [],
+  bc_product_coverage: { total: 3, with_data: 1, monthly_control: 0, data_not_available: 2, data_not_available_commission: 3219440.12, products: [
+    { product: "PMSBY", status: "RECONCILED", remark: "", bc_count: 5347, bc_commission: 5347, csp_count: 409 },
+    { product: "AVERAGE BALANCE MAINTENANCE", status: "DATA_NOT_AVAILABLE", remark: "Transaction data not available", bc_count: 1779558.42, bc_commission: 3219414.12, csp_count: 326 },
+    { product: "NEFT", status: "DATA_NOT_AVAILABLE", remark: "Transaction data not available", bc_count: 5, bc_commission: 26, csp_count: 1 },
+  ] }, settlement_rule_coverage: 95, rate_rule_coverage: 98,
 };
 export const cspRows = [1, 2, 3].map((n) => ({
   csp_id: `1A85000${n}`, successful_transactions: 100 * n, transaction_amount: 100000 * n, report_base: 100 * n,

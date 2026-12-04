@@ -724,6 +724,12 @@ def export(format:str=Query('xlsx',pattern='^(xlsx|csv)$')):
         r.to_excel(w,index=False,sheet_name='CSP_Type_Reconciliation')
         aggregate_by_csp(r).to_excel(w,index=False,sheet_name='CSP_Wise')
         aggregate_by_transaction_type(r).to_excel(w,index=False,sheet_name='Transaction_Type')
+        try:
+            from app.services.product_coverage import build_bc_product_coverage
+            _cov=build_bc_product_coverage(pd.read_csv(CM,low_memory=False), r)
+            pd.DataFrame(_cov['products']).rename(columns={'product':'BC product','status':'Status','remark':'Remark','bc_count':'BC count','bc_commission':'BC commission','csp_count':'CSPs'}).to_excel(w,index=False,sheet_name='BC_Products')
+        except Exception:
+            pass
         aggregate_by_csp_and_type(r).to_excel(w,index=False,sheet_name='CSP_Type')
         build_exceptions(r).to_excel(w,index=False,sheet_name='Exceptions')
         if RM.exists(): pd.read_csv(RM).to_excel(w,index=False,sheet_name='Rate_Master_Used')

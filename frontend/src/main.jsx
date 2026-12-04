@@ -793,7 +793,12 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
     + Number(ruralCommission?.summary?.unmapped_paid_csp_count || 0);
   const ruralExpectedAmount = ruralCommission?.summary?.expected_commission;
   const ruralActualAmount = ruralCommission?.summary?.total_bank_rural_commission;
-  const typeTableCount = visibleTypes.length + (showRuralInTypeTable ? 1 : 0) + (showDfsInTypeTable ? 1 : 0) + (showWomenInTypeTable ? 1 : 0) + (showTabInTypeTable ? 1 : 0) + (showLoanLeadInTypeTable ? 1 : 0) + (showPrinterReimbursementInTypeTable ? 1 : 0) + (showMatmInTypeTable ? 1 : 0) + (showPenaltyInTypeTable ? 1 : 0);
+  // Products the bank paid on that have no transaction data in the source files: listed, not left out.
+  const productCoverage = summary?.bc_product_coverage || {};
+  const noDataProducts = (Array.isArray(productCoverage.products) ? productCoverage.products : []).filter(p => p.status === 'DATA_NOT_AVAILABLE'
+    && (type === 'All Transaction Types' || type === p.product)
+    && (!search || p.product.toLowerCase().includes(search.trim().toLowerCase()) || 'data not available'.includes(search.trim().toLowerCase())));
+  const typeTableCount = noDataProducts.length + visibleTypes.length + (showRuralInTypeTable ? 1 : 0) + (showDfsInTypeTable ? 1 : 0) + (showWomenInTypeTable ? 1 : 0) + (showTabInTypeTable ? 1 : 0) + (showLoanLeadInTypeTable ? 1 : 0) + (showPrinterReimbursementInTypeTable ? 1 : 0) + (showMatmInTypeTable ? 1 : 0) + (showPenaltyInTypeTable ? 1 : 0);
   const topCsps = [...visibleCsps].sort((a,b)=>Math.abs(Number(b.variance||0))-Math.abs(Number(a.variance||0))).slice(0,8);
   const topTypes = [...visibleTypes].sort((a,b)=>Number(b.txns||0)-Number(a.txns||0)).slice(0,8);
   const maxType = Math.max(1,...topTypes.map(x=>Number(x.txns||0)));
@@ -939,6 +944,8 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
         <div><span>Count matched</span><b>{fmt(Number(summary?.count_matched_groups||0))}</b></div>
         <div><span>Count mismatches</span><b className={countMismatch>0?'warn-text':''}>{fmt(countMismatch)}</b></div>
         <div><span>Missing commission</span><b className={missingCommission>0?'warn-text':''}>{fmt(missingCommission)}</b></div>
+        {Number(productCoverage.total||0)>0 && <div><span>Products in BC report</span><b>{fmt(productCoverage.total)}</b><small>{fmt(productCoverage.with_data||0)} reconciled · {fmt(productCoverage.monthly_control||0)} monthly controls</small></div>}
+        {Number(productCoverage.total||0)>0 && <div><span>Data not available</span><b className={Number(productCoverage.data_not_available||0)>0?'warn-text':''}>{fmt(productCoverage.data_not_available||0)}</b><small>bank paid {money2(productCoverage.data_not_available_commission||0)}</small></div>}
       </div>
       <div className="rr-type-table-wrap">
         <table className="rr-type-table"><thead><tr><th>Transaction Type</th><th>Success Txns</th><th>BC Count</th><th>Count Diff</th><th>Expected ₹</th><th>Actual ₹</th><th>Variance ₹</th><th>Status</th></tr></thead>
@@ -1031,6 +1038,16 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
             <td>{!dfsAvailable || dfsVariance==null ? 'N/A' : signed(dfsVariance)}</td>
             <td><span className={`rr-type-status ${dfsAvailable && Number(dfsSummary.exceptions||0)===0 ? 'good' : 'warn'}`}>{dfsAvailable ? `${fmt(dfsMatched)} matched / ${fmt(dfsSummary.exceptions||0)} exceptions` : (dfsCommission?.status || 'DFS source required')}</span></td>
           </tr>}
+          {noDataProducts.map(p => <tr key={`no-data-${p.product}`} className="rr-no-data-row">
+            <td><b>{p.product}</b><small>Paid by the bank · no transaction data in the source files</small></td>
+            <td>N/A<small>Data not available</small></td>
+            <td>{p.bc_count==null ? 'N/A' : fmt(p.bc_count)}<small>BC count</small></td>
+            <td>N/A</td>
+            <td>N/A<small>Cannot be calculated</small></td>
+            <td>{p.bc_commission==null ? 'N/A' : money2(p.bc_commission)}<small>paid to {fmt(p.csp_count||0)} CSPs</small></td>
+            <td>N/A</td>
+            <td><span className="rr-type-status neutral">Data not available<small>Upload the transaction data to reconcile</small></span></td>
+          </tr>)}
           </tbody>
         </table>
         {visibleTypes.length===0&&!showRuralInTypeTable&&!showDfsInTypeTable&&!showWomenInTypeTable&&!showTabInTypeTable&&!showLoanLeadInTypeTable&&!showPrinterReimbursementInTypeTable&&!showMatmInTypeTable&&!showPenaltyInTypeTable&&<div className="rr-no-data">No transaction-type data available for the selected filters.</div>}

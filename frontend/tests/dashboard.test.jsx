@@ -71,6 +71,19 @@ describe("dashboard", () => {
     expect(rows.some((r) => r.includes("PENALTY FOR CSP INACTIVITY") && r.includes("2,000"))).toBe(true);
   });
 
+  it("lists every product the bank paid on, with 'Data not available' for the ones without transaction data", async () => {
+    await boot({ withData: true });
+    await runReconciliation();
+    const rows = [...document.querySelectorAll(".rr-type-table tbody tr")].map((r) => r.textContent);
+    const avg = rows.find((r) => r.includes("AVERAGE BALANCE MAINTENANCE"));
+    expect(avg).toBeTruthy();
+    expect(avg).toMatch(/Data not available/);
+    expect(avg).toMatch(/3,219,414\.12|32,19,414\.12|3,219,414/);
+    expect(rows.some((r) => r.includes("NEFT") && r.includes("Data not available"))).toBe(true);
+    expect(rows.some((r) => r.includes("PMSBY") && r.includes("Data not available"))).toBe(false);
+    expect(text()).toMatch(/Products in BC report/);
+  });
+
   it("has no Filters button on the Dashboard", async () => {
     await boot({ withData: true });
     await runReconciliation();

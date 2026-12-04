@@ -755,6 +755,10 @@ def summary():
     else:
         product_commission_total = product_commission_gross = product_commission_penalty = None
 
+    # Every product the bank paid on this month, and whether we hold transaction data to reconcile it.
+    from app.services.product_coverage import build_bc_product_coverage
+    bc_product_coverage = build_bc_product_coverage(cm, r)
+
     # ------------------------------------------------------------------
     # Source-count reconciliation control
     # ------------------------------------------------------------------
@@ -996,6 +1000,7 @@ def summary():
       'rural_commission_eligible_csps':rural_control.get('summary',{}).get('eligible_csp_count'),
       'rural_commission_source_status':rural_control.get('status'),
       'product_wise_commission':product_wise_commission,
+      'bc_product_coverage':bc_product_coverage,
       'product_wise_commission_count':len(product_wise_commission),
       'product_commission_gross':product_commission_gross,
       'product_commission_penalty':product_commission_penalty,
