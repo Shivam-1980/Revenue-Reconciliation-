@@ -283,6 +283,82 @@ def list_users(request: Request, organization_id: Optional[str] = None):
     finally:
         conn.close()
 
+MIN_PASSWORD_LENGTH = 14
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=256)
+
+
+class PasswordReset(BaseModel):
+    # Leave blank and the server makes a strong one-time password and shows it once to the administrator.
+    new_password: Optional[str] = Field(default=None, min_length=MIN_PASSWORD_LENGTH, max_length=256)
+
+
+def _revoke_sessions_and_unlock(conn, user_id: str, email: str):
+    """After any password change every existing sign-in ends and a lockout caused by wrong guesses is lifted."""
+    try:
+        conn.execute("UPDATE auth_sessions SET revoked=1 WHERE user_id=?", (user_id,))
+    except Exception:
+        conn.rollback()
+        raise
+    try:
+        conn.execute("DELETE FROM auth_login_throttle WHERE email LIKE ?", (email.lower().replace("%", "").replace("_", "") + "|%",))
+    except Exception:
+        conn.rollback()
+
+
+@router.post("/password")
+def change_own_password(body: PasswordChange, request: Request):
+    """Any signed-in user changes their own password. The current password must be given, the new one must differ,
+    and every session (including this one) is ended so the user signs in again with the new password."""
+    actor = current_user(request)
+    if actor.get("via") != "session":
+        raise HTTPException(status_code=403, detail="Passwords can only be changed from a signed-in browser session.")
+    if body.new_password == body.current_password:
+        raise HTTPException(status_code=400, detail="The new password must be different from the current one.")
+    conn = _db()
+    try:
+        row = conn.execute("SELECT id,email,organization_id,password_hash FROM users WHERE id=? AND active=1", (actor.get("sub"),)).fetchone()
+        if not row or not _verify_password(body.current_password, row["password_hash"]):
+            raise HTTPException(status_code=400, detail="The current password is not correct.")
+        conn.execute("UPDATE users SET password_hash=? WHERE id=?", (_password_hash(body.new_password), row["id"]))
+        _revoke_sessions_and_unlock(conn, row["id"], row["email"])
+        conn.commit()
+        record_audit(actor, "user.password_changed", {"user_id": row["id"]})
+        return {"changed": True, "sessions_revoked": True}
+    finally:
+        conn.close()
+
+
+@router.post("/users/{user_id}/reset-password")
+def reset_user_password(user_id: str, body: PasswordReset, actor=Depends(require_roles("super_admin", "org_admin"))):
+    """Administrator sets a new password for someone who forgot theirs. An organisation administrator can only do this
+    inside their own organisation and never for a super administrator. All of that user's sessions end and any lockout is lifted."""
+    if user_id == actor.get("sub"):
+        raise HTTPException(status_code=400, detail="Use Change password for your own account.")
+    conn = _db()
+    try:
+        row = conn.execute("SELECT id,email,role,organization_id FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="User not found.")
+        if actor.get("role") != "super_admin" and (row["organization_id"] != actor.get("org") or row["role"] == "super_admin"):
+            raise HTTPException(status_code=403, detail="Organisation administrators can only manage users of their own organisation.")
+        generated = body.new_password is None
+        password = secrets.token_urlsafe(18) if generated else body.new_password
+        conn.execute("UPDATE users SET password_hash=? WHERE id=?", (_password_hash(password), user_id))
+        _revoke_sessions_and_unlock(conn, user_id, row["email"])
+        conn.commit()
+        record_audit(actor, "user.password_reset", {"user_id": user_id, "generated": generated})
+        out = {"id": user_id, "email": row["email"], "sessions_revoked": True}
+        if generated:
+            out["temporary_password"] = password     # shown once; never stored in clear text
+        return out
+    finally:
+        conn.close()
+
+
 @router.post("/users/{user_id}/deactivate")
 def deactivate_user(user_id: str, actor=Depends(require_roles("super_admin", "org_admin"))):
     """Switch an account off and end all of its sessions at once. An organisation administrator can only do this inside their own

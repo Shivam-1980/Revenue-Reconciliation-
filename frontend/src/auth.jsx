@@ -123,6 +123,7 @@ export function AuthGate({ apiBase, children }) {
 function LoginScreen({ apiBase, notice, ssoError, onSignedIn }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showForgot, setShowForgot] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(ssoError || "");
   const [sso, setSso] = useState(null);   // null = not checked yet; {} = checked
@@ -175,6 +176,12 @@ function LoginScreen({ apiBase, notice, ssoError, onSignedIn }) {
           <label htmlFor="auth-password">Password</label>
           <input id="auth-password" type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} disabled={busy}/>
           <button className="auth-primary" type="submit" disabled={busy || !email || !password}>{busy ? <LoaderCircle className="auth-spin" size={16}/> : null}Sign in</button>
+          <button type="button" className="auth-forgot" aria-expanded={showForgot} onClick={() => setShowForgot(v => !v)}
+            style={{ background: "none", border: 0, padding: 0, marginTop: 10, color: "inherit", textDecoration: "underline", cursor: "pointer", fontSize: 13 }}>Forgot password?</button>
+          {showForgot && <div className="auth-notice" role="note" style={{ marginTop: 8 }}>
+            Passwords cannot be reset by e-mail. Ask your organisation administrator to open <strong>your name menu → Change / reset password → Reset a user's password</strong>;
+            they will give you a one-time password. Sign in with it, then choose <strong>Change password</strong> to set your own. If no administrator can sign in, contact the system owner.
+          </div>}
         </form>
         {sso?.configured && <>
           <div className="auth-divider" role="separator"><span>or</span></div>

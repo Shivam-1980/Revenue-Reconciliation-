@@ -7,6 +7,7 @@ import "./theme.css";
 import "./dark.css";
 import { CommandPalette, NavToggle, SearchTrigger, SecurityChecklist, TextSizeControl, ThemeControl, UploadSteps, useCommandShortcut, useTheme, useUiScale } from "./ux.jsx";
 import { AuthGate, installAuthFetch, useAuth } from "./auth.jsx";
+import { PasswordDialog } from "./PasswordDialog.jsx";
 import { installReadOnlyUi } from "./readonly.js";
 
 // Same host as the page, so the SameSite=Strict session cookie is always first-party.
@@ -43,6 +44,7 @@ function App() {
   const [showFilters, setShowFilters] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [operationsMenuOpen, setOperationsMenuOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const ui = useUiScale();
@@ -586,8 +588,10 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
             {[['Dashboard','Dashboard'],['Upload current-period files','Data Upload'],['Reconciliation controls','Reconciliation'],['Audit & Reports','Audit & Reports']].map(([label,target])=><button key={target} role="menuitem" onClick={()=>{setActive(target);setOperationsMenuOpen(false);}}>{label}</button>)}
             <div className="operations-menu-status"><span className={`menu-status-dot ${sourceStatus?.ready_to_run?'ready':''}`}/>{sourceStatus?.ready_to_run?'Sources validated':sourceStatus?.reconciliation_cached?'Latest results available':'Current period not ready'}</div>
             {canClearWorkspace && <button role="menuitem" onClick={clearWorkspace}>Clear workspace</button>}
+            <button role="menuitem" onClick={()=>{setOperationsMenuOpen(false);setPasswordOpen(true);}}>{canClearWorkspace?"Change / reset password":"Change password"}</button>
             <button role="menuitem" className="operations-menu-signout" onClick={()=>{setOperationsMenuOpen(false);signOut();}}>Sign out</button>
           </div>}
+          {passwordOpen && <PasswordDialog apiBase={API_BASE} user={user} onClose={()=>setPasswordOpen(false)} onPasswordChanged={signOut}/>}
         </div>
       </div>
     </header>
@@ -752,7 +756,10 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
   const health = matchRate >= 98 && exceptionGroups === 0 ? 'Reconciled' : matchRate >= 90 ? 'Needs attention' : 'Critical';
   const healthTone = health === 'Reconciled' ? 'good' : health === 'Needs attention' ? 'warn' : 'bad';
   const visibleCsps = cspData.filter(r => (csp === 'All CSPs' || r.csp === csp) && (!search || `${r.csp} ${r.name}`.toLowerCase().includes(search.toLowerCase())));
-  const visibleTypes = typeData.filter(r => (type === 'All Transaction Types' || r.type === type) && (!search || r.type.toLowerCase().includes(search.toLowerCase())));
+  // A product with no source transactions (e.g. STDR OPEN in Oct) is shown once, in its "Data not available" row below, not as a second BC-only row.
+  const noDataNames = new Set((Array.isArray(summary?.bc_product_coverage?.products) ? summary.bc_product_coverage.products : [])
+    .filter(p => p.status === 'DATA_NOT_AVAILABLE').map(p => String(p.product||'').trim().toUpperCase()));
+  const visibleTypes = typeData.filter(r => !noDataNames.has(String(r.type||'').trim().toUpperCase()) && (type === 'All Transaction Types' || r.type === type) && (!search || r.type.toLowerCase().includes(search.toLowerCase())));
   // Rural Commission is a monthly CSP incentive, not a per-transaction type.
   // Render it as an explicitly labelled control row so the monthly table remains complete
   // without mixing CSP counts into transaction counts or inventing a count variance.

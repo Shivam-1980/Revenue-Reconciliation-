@@ -84,6 +84,17 @@ describe("dashboard", () => {
     expect(text()).toMatch(/Products in BC report/);
   });
 
+  it("lists every product once: no product appears in two rows of the transaction-type table", async () => {
+    await boot({ withData: true });
+    await runReconciliation();
+    const rows = [...document.querySelectorAll(".rr-type-table tbody tr")].map((r) => r.textContent);
+    expect(rows.length).toBeGreaterThan(3);
+    for (const product of ["STDR OPEN", "RD OPEN", "CASH WITHDRAWAL"]) {
+      expect(rows.filter((r) => r.toUpperCase().startsWith(product)).length, product).toBe(1);
+    }
+    expect(rows.find((r) => r.toUpperCase().startsWith("STDR OPEN"))).toMatch(/Data not available/);
+  });
+
   it("has no Filters button on the Dashboard", async () => {
     await boot({ withData: true });
     await runReconciliation();
@@ -115,6 +126,21 @@ describe("dashboard", () => {
       await navTo(n);
       expect(document.body.textContent, `page ${n}`).not.toMatch(/could not render/i);
     }
+  }, 60000);
+
+  it("lets an administrator reset a forgotten password and shows the one-time password", async () => {
+    await boot({ withData: true });
+    click(await until(() => document.querySelector(".user-chip"), "user menu button"));
+    click(await until(() => [...document.querySelectorAll("[role=menuitem]")].find((b) => /Change \/ reset password/.test(b.textContent)), "password menu item"));
+    const dialog = await until(() => document.querySelector("[role=dialog]"), "password dialog");
+    click([...dialog.querySelectorAll("button")].find((b) => /Reset a user/.test(b.textContent)));
+    const select = await until(() => dialog.querySelector("select option[value=u2]") && dialog.querySelector("select"), "user list");
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
+    setter.call(select, "u2");
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    const submit = await until(() => [...dialog.querySelectorAll("button")].find((b) => b.type === "submit" && !b.disabled), "enabled reset button");
+    submit.form.requestSubmit();
+    await until(() => /Temp-Pass-ABC123xyz/.test(dialog.textContent), "the temporary password");
   }, 60000);
 
   describe("data upload", () => {

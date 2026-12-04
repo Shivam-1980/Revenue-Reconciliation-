@@ -13,9 +13,10 @@ export const summary = {
   bc_reported_gross_commission: 110000, bc_report_total_commission: 110000, penalty_amount: 2000,
   penalty_assessment: { amount: 2000, rows: 2, status: "Calculated from BC source", source: "BC.xlsx", is_verified: true },
   upload_sources: {}, product_wise_commission: [],
-  bc_product_coverage: { total: 3, with_data: 1, monthly_control: 0, data_not_available: 2, data_not_available_commission: 3219440.12, products: [
+  bc_product_coverage: { total: 4, with_data: 1, monthly_control: 0, data_not_available: 3, data_not_available_commission: 3219440.12, products: [
     { product: "PMSBY", status: "RECONCILED", remark: "", bc_count: 5347, bc_commission: 5347, csp_count: 409 },
     { product: "AVERAGE BALANCE MAINTENANCE", status: "DATA_NOT_AVAILABLE", remark: "Transaction data not available", bc_count: 1779558.42, bc_commission: 3219414.12, csp_count: 326 },
+    { product: "STDR OPEN", status: "DATA_NOT_AVAILABLE", remark: "Transaction data not available", bc_count: 18, bc_commission: 810, csp_count: 12 },
     { product: "NEFT", status: "DATA_NOT_AVAILABLE", remark: "Transaction data not available", bc_count: 5, bc_commission: 26, csp_count: 1 },
   ] }, settlement_rule_coverage: 95, rate_rule_coverage: 98,
 };
@@ -29,7 +30,7 @@ const t = (type, tx, base, exp, act) => ({
   report_base: base, bc_report_base_overlap: base, bc_report_base_total: base, expected_commission: exp, verified_expected_commission: exp,
   actual_commission: act, financial_gap: exp - act, variance: exp - act, count_variance: tx - base,
 });
-export const typeRows = [t("CASH WITHDRAWAL", 500, 500, 5000, 5000), t("MONEY TRANSFER", 400, 380, 4000, 3800), t("RD OPEN", 2, 2, 20, 20)];
+export const typeRows = [t("CASH WITHDRAWAL", 500, 500, 5000, 5000), t("MONEY TRANSFER", 400, 380, 4000, 3800), t("RD OPEN", 2, 2, 20, 20), t("STDR OPEN", 0, 18, null, 810)];
 export const exceptionRows = [{
   csp_id: "1A850001", transaction_type: "MONEY TRANSFER", reconciliation_status: "SOURCE_COUNT_DIFFERENCE", successful_transactions: 400,
   count_variance: 20, variance: 200, root_cause: "Count differs", recommended_action: "Review", severity: "Medium", investigation_status: "INVESTIGATE",
@@ -47,6 +48,8 @@ export function installFakeBackend({ withData = true, upload = "ok" } = {}) {
       return ok({ file_type: "matm_incentive", saved: true, validation: { valid: true, rows: 5 } });
     }
     if (path === "/api/auth/session") return ok({ signed_in: true, user: { email: "tester@example.invalid", role: "super_admin" }, csrf_token: "t" });
+    if (path === "/api/auth/users") return ok({ items: [{ id: "u2", email: "forgot@example.invalid", role: "operator", active: true }] });
+    if (method === "POST" && path === "/api/auth/users/u2/reset-password") return ok({ id: "u2", email: "forgot@example.invalid", sessions_revoked: true, temporary_password: "Temp-Pass-ABC123xyz" });
     if (path === "/api/workspace/clear-current-data") return ok({ status: "cleared" });
     if (path === "/api/reconciliation/history") return ok({ periods: [], count: 0 });
     if (path === "/api/reconciliation/run") { ran = true; return ok({ run_id: "run-1", month_saved: { saved: true, sources_saved_to_database: true } }); }
