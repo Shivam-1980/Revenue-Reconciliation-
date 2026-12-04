@@ -35,13 +35,31 @@ def test_green_pin_blank_first_time_flag_is_evidence_required_not_paid():
     assert bool(out.iloc[0]["required_evidence_missing"])
 
 
-def test_imps_overlapping_products_are_not_silently_calculated():
+def test_imps_money_transfer_uses_the_imps_cash_schedule_the_bank_pays():
+    """Bank payments for Aug, Sep and Oct 2026 equal the IMPS Cash schedule to the paisa (Rs 225.72 / 441.69 / 735.32)."""
+    tx = pd.DataFrame([{
+        "transaction_id": "imps-one", "csp_id": "C1",
+        "rule_type": "IMPS MONEY TRANSFER", "amount": amount,
+        "transaction_date": "2026-08-12"
+    } for amount in (500, 3000, 5000)])
+    out, _ = calculate_expected(tx, _rules())
+    # fee 0.70% min 10 max 35, commission 80% of the fee, min 8 max 28
+    assert out["expected_commission"].tolist() == [8.0, 16.8, 28.0]
+    assert all(str(s).startswith("Applied") for s in out["rate_status"])
+    assert not out["required_evidence_missing"].any()
+
+
+def test_imps_money_transfer_is_held_back_when_two_schedules_overlap():
+    rules = _rules()
+    extra = rules[rules["rule_id"].eq("CM024")].copy()
+    extra["rule_id"] = "CM024-X"; extra["rate"] = 50.0
+    rules = pd.concat([rules, extra], ignore_index=True)
     tx = pd.DataFrame([{
         "transaction_id": "imps-overlap", "csp_id": "C1",
         "rule_type": "IMPS MONEY TRANSFER", "amount": 3000,
         "transaction_date": "2026-08-12"
     }])
-    out, _ = calculate_expected(tx, _rules())
+    out, _ = calculate_expected(tx, rules)
     assert pd.isna(out.iloc[0]["expected_commission"])
     assert out.iloc[0]["rate_status"] == "Ambiguous Product Variant"
     assert bool(out.iloc[0]["required_evidence_missing"])
@@ -83,16 +101,7 @@ def test_imps_cash_and_transfer_have_distinct_sbi_calculations():
     assert out["rate_status"].tolist() == ["Applied"] * 4
 
 
-def test_generic_imps_money_transfer_stays_unresolved():
-    tx = pd.DataFrame([{
-        "transaction_id": "generic-imps", "csp_id": "C1",
-        "rule_type": "IMPS MONEY TRANSFER", "amount": 3000,
-        "transaction_date": "2026-08-12"
-    }])
-    out, _ = calculate_expected(tx, _rules())
-    assert pd.isna(out.iloc[0]["expected_commission"])
-    assert out.iloc[0]["rate_status"] == "Ambiguous Product Variant"
-    assert bool(out.iloc[0]["required_evidence_missing"])
+
 
 
 def test_imps_source_labels_resolve_to_distinct_product_types():

@@ -3,6 +3,7 @@ import numpy as np
 import re
 import warnings
 from functools import lru_cache
+from pathlib import Path
 from .commission_engine import add_expected_commission
 from .number_parser import parse_numeric_series, parse_date_series, map_unique
 from .fast_text import on_unique
@@ -434,6 +435,40 @@ def _rate_master(path):
     try: return pd.read_csv(path,low_memory=False)
     except Exception: return None
 
+def _approved_passbook_rules():
+    """CM041 Passbook Printing rows (Rs 5 rural, Rs 6 urban) from the permanent approved reference."""
+    path=Path(__file__).resolve().parents[1]/'data'/'rate_master'/'approved_rule_master_reference.csv'
+    try:
+        ref=pd.read_csv(path,dtype=str,keep_default_na=False)
+    except Exception:
+        return pd.DataFrame()
+    keep=ref['transaction_type'].map(norm).eq('PASSBOOK PRINTING') & ref['rule_status'].map(norm).eq('CONFIRMED')
+    return ref.loc[keep].copy()
+
+
+def infer_ekyc_from_bank_lines(tx, bank_reference):
+    """Set kyc_type=EKYC on account-opening rows when the bank's own report proves it.
+
+    The Success Transaction file has no KYC column, but the bank pays account opening only on lines named
+    "ACC OPEN WITH EKYC AND INIT DEP ...". When the commission report carries those lines and none for
+    accounts opened without e-KYC (OVD), every account-opening transaction that joins to one of them is an
+    e-KYC account, so CM001-CM004 apply. Checked against the bank's payments for Aug, Sep and Oct 2026: the
+    rate paid per account is exactly Rs 20 / 30 / 40 / 50 for the four buckets. An explicit kyc_type column
+    in the source always wins; nothing is inferred when the report also has an OVD account-opening line.
+    """
+    if tx.empty or not bank_reference:
+        return tx
+    keys=set(bank_reference)
+    if any(k.startswith('ACCOPEN') and ('WITHOUT' in k or 'OVD' in k) for k in keys):
+        return tx
+    bank_labels=set(bank_reference.values())
+    mask=(tx['transaction_type'].eq('INITIAL DEPOSIT') & tx['kyc_type'].eq('')
+          & tx['join_type'].isin(bank_labels) & tx['join_type'].astype(str).str.startswith('ACC OPEN WITH EKYC'))
+    if mask.any():
+        tx.loc[mask,'kyc_type']='EKYC'
+    return tx
+
+
 def reconcile_transactions(transactions, commission, rate_rules=None, social_security_counts=None, passbook_printing_counts=None):
     """Reconcile successful transactions against the aggregated BC commission report.
 
@@ -477,6 +512,7 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
     # there is no equivalent BC transaction type. Keep it out of BC settlement joins.
     tx.loc[tx['transaction_type'].eq('CUSTOMER ENROLL FOR SSS'),'bc_join_type']=pd.NA
     tx.loc[tx['transaction_type'].eq('INITIAL DEPOSIT'),'rule_type']=ACCOUNT_OPEN_RULE
+    tx=infer_ekyc_from_bank_lines(tx,cm_ref)
     tx['successful_transactions']=1
     tx['transaction_amount']=tx['amount'].fillna(0)
 
@@ -686,9 +722,13 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
         pb_rule_rows = pd.DataFrame()
         if rate_rules is not None and not rate_rules.empty:
             pb_rule_rows=rate_rules[map_unique(rate_rules['transaction_type'], norm).eq('PASSBOOK PRINTING')].copy()
-            if not pb_rule_rows.empty:
-                pb_rule_rows['channel_norm']=map_unique(pb_rule_rows['channel'], norm) if 'channel' in pb_rule_rows.columns else ''
-                pb_rule_rows['rate_num']=pd.to_numeric(pb_rule_rows['rate'],errors='coerce')
+        if pb_rule_rows.empty:
+            # The monthly rate master is built from transaction rules only; the Rs 5 rural / Rs 6 urban passbook rate
+            # (CM041) lives in the permanent approved reference, the same source the Passbook page uses.
+            pb_rule_rows=_approved_passbook_rules()
+        if not pb_rule_rows.empty:
+            pb_rule_rows['channel_norm']=map_unique(pb_rule_rows['channel'], norm) if 'channel' in pb_rule_rows.columns else ''
+            pb_rule_rows['rate_num']=pd.to_numeric(pb_rule_rows['rate'],errors='coerce')
         rate_lookup={}
         for ch, grp in pb_rule_rows.groupby('channel_norm') if not pb_rule_rows.empty else []:
             confirmed=grp[grp.get('rule_status',pd.Series('',index=grp.index)).astype(str).str.upper().eq('CONFIRMED')] if 'rule_status' in grp.columns else grp
@@ -803,7 +843,15 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
         # The CSP-wise source has no account IDs, so the SBI 5-print/account/month cap
         # cannot be independently verified. Keep the uncapped rule result as provisional,
         # but do not treat it as settlement-approved expected revenue.
-        pb_rows['verified_expected_commission']=pd.NA
+        # Where the bank counted exactly the prints in the source, the five-print cap had nothing to remove, so the
+        # rate x count is a full settlement figure and is compared with what was paid. Where the bank counted fewer
+        # prints, the difference may be the cap (it can only lower the count); those CSPs stay "evidence required"
+        # and are not compared, so a cap effect is never reported as a shortfall.
+        _pb_src=pd.to_numeric(pb_rows['count'],errors='coerce')
+        _pb_bank=pd.to_numeric(pb_rows['report_base'],errors='coerce')
+        _pb_exp=pd.to_numeric(pb_rows['expected_commission'],errors='coerce')
+        _pb_equal=_pb_exp.notna() & _pb_bank.notna() & _pb_src.eq(_pb_bank)
+        pb_rows['verified_expected_commission']=_pb_exp.where(_pb_equal)
         pb_rows['expected_commission_low']=pb_rows['expected_commission']
         pb_rows['expected_commission_high']=pb_rows['expected_commission']
         pb_rows['geography_unresolved_transactions']=pb_rows['master_rate'].isna().astype(int)*pb_rows['successful_transactions']
@@ -813,7 +861,7 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
         pb_rows['rate_rule_pending']=0
         pb_rows['rate_rule_geography_resolved']=pb_rows['rate_rule_applied']
         pb_rows['condition_fail_transactions']=0
-        pb_rows['required_evidence_transactions']=pb_rows['successful_transactions']
+        pb_rows['required_evidence_transactions']=pb_rows['successful_transactions'].where(~_pb_equal,0)
         pb_rows['expected_transaction_rows']=pb_rows['expected_commission'].notna().astype(int)*pb_rows['successful_transactions']
         pb_rows['is_supplemental']=True
         pb_rows['passbook_cap_status']='NOT_VERIFIABLE_ACCOUNT_LEVEL_SOURCE'
@@ -1496,6 +1544,7 @@ def build_condition_audit(transactions, rate_rules, commission=None):
     # INITIAL DEPOSIT has two identities: the bucket is used for BC-source
     # comparison, while the SBI rate master uses the parent PMJDY product.
     tx.loc[tx['transaction_type'].eq('INITIAL DEPOSIT'),'rule_type']=ACCOUNT_OPEN_RULE
+    tx=infer_ekyc_from_bank_lines(tx,cm_ref)
     mapped=tx[tx['join_type'].notna()].copy()
     if rate_rules is not None and not rate_rules.empty and not mapped.empty:
         mapped['rule_type']=mapped['join_type']

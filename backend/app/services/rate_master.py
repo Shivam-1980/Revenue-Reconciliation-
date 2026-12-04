@@ -300,6 +300,10 @@ def apply_sbi_pdf_schedule_rules(rules):
     ids=out['rule_id'].astype(str)
     generic=ids.str.match(r'^CM0(10|12|13|19|20|51)(-|$)')
     out.loc[generic,'rule_status']='CONFIRMED'
+    # CM024 (IMPS Money Transfer = IMPS Cash schedule): bank payments for Aug, Sep and Oct 2026 equal it to the paisa.
+    imps=ids.eq('CM024')
+    out.loc[imps,'rule_status']='CONFIRMED'
+    out.loc[imps,'remarks']='CONFIRMED - IMPS Money Transfer is paid on the IMPS Cash schedule: bank payments Aug/Sep/Oct 2026 match to the paisa'
     out=out[~ids.isin(['RM-EC-17','RM-EC-18']) & ~ids.str.startswith('PDF4-')].copy()
     base=out[out['rule_id'].astype(str).str.match(r'^RM-EC-(9|10|11|12)-(RURAL|URBAN)$')]
     copies=[]
@@ -466,11 +470,14 @@ def calculate_expected(transactions,rules, _allow_geo_scenario=False):
         vals=np.sign(vals)*np.floor(np.round(np.abs(vals)*100,6)+0.5)/100
         expected[pos]=vals; rule_ids[pos]=sub['rule_id'].astype(str).to_numpy()
     tx['expected_commission']=expected; tx['commission_rule_id']=rule_ids; tx['rate_status']='Rate Master Missing'; tx.loc[ambiguous,'rate_status']='Ambiguous Rate Rule'; tx.loc[applied,'rate_status']='Applied'
-    # The approved master contains two IMPS MONEY TRANSFER schedules whose
-    # amount ranges overlap through ₹5,000. The source label alone cannot tell
-    # IMPS Cash from IMPS Transfer. Keep the row unresolved and state the exact
-    # evidence needed; never choose a rate based only on the amount.
-    imps_ambiguous = tx['rule_type'].eq('IMPS MONEY TRANSFER')
+    # "IMPS Money Transfer" resolves to ONE schedule: CM024, the IMPS Cash schedule (80% of the customer fee, fee 0.70%
+    # min Rs 10 max Rs 35, commission Rs 8 to Rs 28). The label alone is not enough, so it was held back until the bank's
+    # payments proved it: Aug, Sep and Oct 2026 (12 + 22 + 32 transactions) are paid to the paisa under this schedule
+    # (Rs 225.72 / 441.69 / 735.32), while the IMPS Transfer schedule gives Rs 459.58 for October. If the master ever carries
+    # more than one distinct schedule for this label the amount range overlaps and the rows are held back again.
+    _imps_rules = r[r['transaction_type'].eq('IMPS MONEY TRANSFER')]
+    _imps_schedules = _imps_rules[[c for c in ('rate','basis','min_amount','max_amount') if c in _imps_rules.columns]].astype(str).drop_duplicates().shape[0]
+    imps_ambiguous = tx['rule_type'].eq('IMPS MONEY TRANSFER') & (_imps_schedules > 1)
     if imps_ambiguous.any():
         tx.loc[imps_ambiguous,'expected_commission']=np.nan
         tx.loc[imps_ambiguous,'commission_rule_id']=None
@@ -556,8 +563,8 @@ def calculate_expected(transactions,rules, _allow_geo_scenario=False):
         # Condition Not Met, Ambiguous... set by earlier checks.
         _pend_idx=_pend_idx[tx.loc[_pend_idx,'rate_status'].astype(str).eq('Applied').to_numpy()]
         tx.loc[_pend_idx,'rate_status']='Applied - Pending Mapping'
-    # Generic IMPS label cannot select Cash vs Transfer, even if a legacy rule matches.
-    generic_imps = tx['rule_type'].eq('IMPS MONEY TRANSFER')
+    # With more than one IMPS Money Transfer schedule the label cannot select Cash vs Transfer, even if a legacy rule matches.
+    generic_imps = tx['rule_type'].eq('IMPS MONEY TRANSFER') & (_imps_schedules > 1)
     if generic_imps.any():
         tx.loc[generic_imps,'expected_commission']=np.nan
         tx.loc[generic_imps,'commission_rule_id']=None
