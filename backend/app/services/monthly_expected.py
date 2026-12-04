@@ -48,7 +48,7 @@ def calculate_monthly_components(commission: pd.DataFrame, dfs_reconciliation: d
             if status == "VERIFIED": verified += amount
             else: conditional += amount
 
-    # CM058 expected revenue comes from successful AEPS cash-withdrawal source
+    # CM058 expected revenue comes from successful AEPS cash-transaction source
     # rows × ₹1. Never derive expected revenue from the BC report's own base or
     # paid amount; those are the independent actual-side evidence.
     cm058_label = "ADDITIONAL INCENTIVE ON AEPS CASH TRANSACTIONS"
@@ -59,11 +59,11 @@ def calculate_monthly_components(commission: pd.DataFrame, dfs_reconciliation: d
             approved = source_cm058.get("settlement_rule_approved", pd.Series(True, index=source_cm058.index)).astype("boolean").fillna(False)
             complete = bool(expected.notna().all()) and bool(approved.all())
             add("Additional incentive on AEPS cash transactions", expected.sum(min_count=1), "VERIFIED" if complete else "CONDITIONAL",
-                "eligible successful AEPS cash-withdrawal count × ₹1", "Successful transaction source + SBI CM058", int(pd.to_numeric(source_cm058.get("successful_transactions", pd.Series(0, index=source_cm058.index)), errors="coerce").fillna(0).sum()),
-                "Only AEPS withdrawal subtypes currently included; deposits/fund transfers are not inferred eligible from the supplied rule screenshot.")
+                "eligible successful AEPS cash-transaction count × ₹1", "Successful transaction source + SBI CM058", int(pd.to_numeric(source_cm058.get("successful_transactions", pd.Series(0, index=source_cm058.index)), errors="coerce").fillna(0).sum()),
+                "AEPS ONUS/OFFUS withdrawals and AEPS ONUS deposits (the bank pays on this count in every CSP, Aug-Oct 2026); fund transfers and transactions below their SBI slab are excluded.")
     elif cm.transaction_type_norm.eq(cm058_label).any():
         components.append({"component":"Additional incentive on AEPS cash transactions","amount":None,"status":"EVIDENCE REQUIRED",
-                           "formula":"Eligible successful AEPS cash-withdrawal count × ₹1",
+                           "formula":"Eligible successful AEPS cash-transaction count × ₹1",
                            "evidence":"Successful transaction source and approved CM058 eligible-type mapping",
                            "source_rows":int(cm.transaction_type_norm.eq(cm058_label).sum()),
                            "notes":"BC report base/actual amount is not used to infer expected revenue."})

@@ -585,16 +585,22 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
     txg['is_supplemental']=False
 
     # CM058 — Additional Incentive on AEPS Cash Transactions (₹1 each).
-    # The supplied rule says 'Per AEPS cash transaction' but does not enumerate
-    # eligible subtypes. Use withdrawal types in the current mapping; do not infer
-    # deposits/fund transfers. This separate CSP-level incentive control does not
+    # The supplied rule says 'Per AEPS cash transaction'. AEPS cash deposits are
+    # cash transactions too: in Aug, Sep and Oct 2026 the bank's incentive count
+    # equals its own AEPS ONUS withdrawal + AEPS OFFUS withdrawal + AEPS ONUS
+    # deposit counts in every CSP (100% of CSPs, all three months). Fund
+    # transfers are not cash and stay out. A transaction that fails its own SBI
+    # slab (for example below Rs 100) is not paid by the bank, so it earns no
+    # incentive either. This separate CSP-level incentive control does not
     # change the homogeneous transaction-count KPI population.
     CM058_ELIGIBLE_SOURCE_TYPES = {
         'AEPS ONUS WITHDRAWAL',
         'AEPS OFFUS WITHDRAWAL',
         'AEPS ACQUIRER WITHDRAWAL',
+        'AEPS ONUS DEPOSIT',
     }
-    cm058_src = tx[tx['transaction_type'].isin(CM058_ELIGIBLE_SOURCE_TYPES)].copy()
+    cm058_src = tx[tx['transaction_type'].isin(CM058_ELIGIBLE_SOURCE_TYPES)
+                   & pd.to_numeric(tx['condition_fail_transactions'], errors='coerce').fillna(0).eq(0)].copy()
     if not cm058_src.empty:
         cm058_rows = cm058_src.groupby('csp_id', as_index=False, dropna=False).agg(
             successful_transactions=('successful_transactions','sum'),
@@ -1133,7 +1139,7 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
 
 def aggregate_by_csp(r):
     x=r[r.successful_transactions>0].copy()
-    # CM058 supplemental rows are a COPY of AEPS cash-withdrawal transactions that are
+    # CM058 supplemental rows are a COPY of AEPS cash transactions (withdrawals and ONUS deposits) that are
     # already present on their own transaction rows: keep their incentive money but never
     # add their transaction count / amount a second time.
     _is_copy=pd.Series(False,index=x.index)

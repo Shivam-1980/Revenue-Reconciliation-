@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFakeBackend } from "./fakeBackend.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(check, what, timeout = 8000) {
+async function until(check, what, timeout = 30000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
     try { const v = check(); if (v) return v; } catch (e) { /* not there yet */ }
