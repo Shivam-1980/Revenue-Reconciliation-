@@ -704,6 +704,18 @@ def summary():
                 matm_source=candidate if not candidate.empty else None
         except Exception:
             matm_source=None
+    # The m-ATM incentive is paid on cash withdrawals only; cap each CSP's uploaded count at its ATM ONUS + OFFUS withdrawals.
+    if matm_source is not None:
+        try:
+            from app.api.upload import _matm_cash_withdrawal_counts, _clean_csp_ids
+            _cash=_matm_cash_withdrawal_counts()
+            if _cash is not None:
+                matm_source=matm_source.copy()
+                _file=pd.to_numeric(matm_source['matm_transaction_count'],errors='coerce')
+                _elig=_clean_csp_ids(matm_source['csp_id']).map(_cash).fillna(0)
+                matm_source['matm_transaction_count']=pd.concat([_elig,_file],axis=1).min(axis=1)
+        except Exception:
+            pass
     monthly_components=calculate_monthly_components(cm, dfs_reconciliation=dfs_control, reconciled_rows=r, matm_source=matm_source)
     verified_monthly_expected=round(float((verified_expected or 0.0) + monthly_components.get('verified_earnings',0.0)),2)
     verified_net_after_penalty=round(float(verified_monthly_expected - (penalty.get('amount') or 0.0)),2) if penalty.get('is_verified') else None

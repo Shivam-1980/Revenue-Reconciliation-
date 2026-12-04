@@ -1502,7 +1502,9 @@ def dfs_incentive_reconciliation():
     merged['actual_commission']=pd.to_numeric(merged.get('actual_commission'),errors='coerce')
     merged['variance_actual_minus_expected']=merged['actual_commission']-merged['expected_incentive']
     def status(r):
-        if r['_merge']=='left_only': return 'MISSING_IN_BC'
+        if r['_merge']=='left_only':
+            # No slab reached means no incentive is due; the bank paying nothing is the correct outcome, not an exception.
+            return 'NO_INCENTIVE_DUE' if float(r['expected_incentive'] or 0)==0 else 'MISSING_IN_BC'
         if r['_merge']=='right_only': return 'BC_ONLY_CSP'
         if pd.isna(r['actual_commission']): return 'ACTUAL_AMOUNT_MISSING'
         if abs(float(r['variance_actual_minus_expected'] or 0))<0.01: return 'MATCHED'
@@ -1518,14 +1520,14 @@ def dfs_incentive_reconciliation():
     for _,r in merged.iterrows():
         name=r.get('csp_name'); bc_name=r.get('bc_csp_name')
         rows.append({'csp_id':r.get('csp_id'),'csp_name':None if pd.isna(name) else str(name),'bc_csp_name':None if pd.isna(bc_name) else str(bc_name),'slab':r.get('slab'),'expected_incentive':None if pd.isna(r.get('expected_incentive')) else float(r.get('expected_incentive')),'actual_commission':None if pd.isna(r.get('actual_commission')) else float(r.get('actual_commission')),'variance_actual_minus_expected':None if pd.isna(r.get('variance_actual_minus_expected')) else float(r.get('variance_actual_minus_expected')),'status':r['status']})
-    matched=sum(r['status']=='MATCHED' for r in rows); expected=sum(r['expected_incentive'] or 0 for r in rows if r['expected_incentive'] is not None); actual=sum(r['actual_commission'] or 0 for r in rows if r['actual_commission'] is not None)
+    matched=sum(r['status'] in ('MATCHED','NO_INCENTIVE_DUE') for r in rows); expected=sum(r['expected_incentive'] or 0 for r in rows if r['expected_incentive'] is not None); actual=sum(r['actual_commission'] or 0 for r in rows if r['actual_commission'] is not None)
     return {'available':True,'status':'READY','periods':source_periods,'summary':{
         'source_rows':int(len(src)),
         'source_csp_count':int(identified['csp_id'].astype(str).str.match(r'^1A85\d{4}$',na=False).sum()),
         'unresolved_source_rows':int(len(unresolved)),
         'bc_csp_count':int(bc['csp_id'].astype(str).str.match(r'^1A85\d{4}$',na=False).sum()),
         'identity_resolution_policy':'official CSP ID first; otherwise exact name only when globally unique across all CSP IDs in the full BC report',
-        'matched':matched,'exceptions':len(rows)-matched,
+        'matched':matched,'no_incentive_due':sum(r['status']=='NO_INCENTIVE_DUE' for r in rows),'exceptions':len(rows)-matched,
         'expected_total':round(expected,2),'actual_total':round(actual,2),
         'variance_actual_minus_expected':round(actual-expected,2)
     },'rows':rows,'slab_rates':DFS_RATES,'rule_matrix':DFS_RULE_MATRIX,'matching_policy':'Official CSP ID first; fallback only to an exact name globally unique across the full BC report. Ambiguous or conflicting names remain unresolved.'}
@@ -1713,8 +1715,33 @@ async def matm_incentive(file: UploadFile = File(...), sheet_name: Optional[str]
     except Exception as e: log.exception('m-ATM incentive upload failed'); raise HTTPException(400,f'm-ATM incentive upload failed: {_user_message(e)}')
 
 
-@router.get('/matm-incentive/reconciliation')
+MATM_CASH_TYPES = {'ATM ONUS WITHDRAWAL', 'ATM OFFUS WITHDRAWAL'}
+
+
+def _matm_cash_withdrawal_counts():
+    """Successful ATM ONUS + OFFUS withdrawals per CSP from the active transaction file, or None when it is not uploaded.
+
+    The m-ATM incentive is paid on CASH transactions only. The uploaded m-ATM file counts every m-ATM transaction (cash
+    withdrawals, deposits, fund transfers, ...) and so over-states the eligible count. In Oct 2026 the bank's incentive
+    count equalled its own ATM ONUS + OFFUS withdrawal count in 233 of 233 paid CSPs.
+    """
+    path = TX / 'latest_transactions.csv'
+    if not path.exists():
+        return None
+    try:
+        tx = pd.read_csv(path, usecols=['transaction_type', 'status', 'csp_id'], dtype=str, low_memory=False)
+    except Exception:
+        return None
+    kind = tx['transaction_type'].astype(str).str.upper().str.replace(r'[^A-Z0-9]+', ' ', regex=True).str.strip()
+    ok = tx['status'].astype(str).str.strip().str.upper().eq('SUCCESS')
+    cash = tx[kind.isin(MATM_CASH_TYPES) & ok]
+    if cash.empty:
+        return pd.Series(dtype='float64')
+    return cash.groupby(_clean_csp_ids(cash['csp_id'])).size().astype('float64')
+
 @memo_on_files(lambda:[MATM_COUNTS,MATM_META,CM/'latest_commission.csv',TX/'latest_transactions.csv'])
+
+@router.get('/matm-incentive/reconciliation')
 def matm_incentive_reconciliation():
     """Compare independently uploaded CSP/month counts to BC-paid m-ATM incentive, using exact CSP IDs."""
     if not MATM_COUNTS.exists():
@@ -1813,6 +1840,12 @@ def matm_incentive_reconciliation():
         source_csp_id=('source_csp_id',lambda x:';'.join(sorted(set(map(str,x))))),
         identity_resolution=('identity_resolution',lambda x:';'.join(sorted(set(map(str,x)))))
     )
+    # Eligible = cash withdrawals only (see _matm_cash_withdrawal_counts); never more than the uploaded file count.
+    srcg['matm_file_count']=srcg['matm_transaction_count']
+    cash_counts=_matm_cash_withdrawal_counts()
+    if cash_counts is not None:
+        srcg['matm_transaction_count']=pd.concat([srcg['csp_id'].map(cash_counts).fillna(0),srcg['matm_file_count']],axis=1).min(axis=1)
+        srcg['expected_incentive']=(srcg['matm_transaction_count']*MATM_RATE).clip(upper=MATM_CAP)
     out=srcg.merge(actual,on='csp_id',how='outer',indicator=True)
     out['csp_name']=out['csp_name'].fillna('')
     if 'identity_resolution' in out.columns:
@@ -1864,9 +1897,9 @@ def matm_incentive_reconciliation():
         'count_mismatches':int(((out['count_status']=='COUNT MISMATCH') & ((out['matm_transaction_count']>0)|(out['actual_commission']>0))).sum()),
         'count_source_only':int(((out['count_status']=='SOURCE ONLY') & (out['matm_transaction_count']>0)).sum()),
         'count_bc_only':int(((out['count_status']=='BC ONLY') & (out['actual_commission']>0)).sum()),
-        'source_transaction_count':int(src['matm_transaction_count'].sum()),
+        'source_transaction_count':int(out['matm_transaction_count'].sum()),'uploaded_file_count':int(out['matm_file_count'].fillna(0).sum()) if 'matm_file_count' in out else None,
         'bank_recognized_transactions':int(out['bank_recognized_txns'].sum()),
-        'count_variance_bank_minus_source':int(out['bank_recognized_txns'].sum()-src['matm_transaction_count'].sum()),
+        'count_variance_bank_minus_source':int(out['bank_recognized_txns'].sum()-out['matm_transaction_count'].sum()),
         'expected_total':round(expected_total,2),'actual_total':round(actual_total,2),
         'variance_actual_minus_expected':round(actual_total-expected_total,2),
         'match_rate':round((out.status=='MATCHED').sum()/active_controls*100,2) if active_controls else None,

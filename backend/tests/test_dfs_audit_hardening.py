@@ -167,3 +167,30 @@ def test_legacy_overall_csp_dfs_xlsx_accepts_name_based_rows_without_official_id
     assert stored.loc[0, "csp_id"] == "1A850247"
     assert stored.loc[1, "csp_id"] == ""
     assert stored.loc[1, "csp_name"] == "Abhishek Kumar"
+
+
+def test_a_csp_with_no_slab_and_no_payment_is_not_an_exception(tmp_path, monkeypatch):
+    """NO SLAB means nothing is due; the bank paying nothing is correct (Oct 2026: 386 of 390 DFS 'exceptions' were these)."""
+    import pandas as pd
+    from app.api import upload as upload_api
+    supplemental = tmp_path / "supplemental"; supplemental.mkdir()
+    commissions = tmp_path / "commissions"; commissions.mkdir()
+    pd.DataFrame([
+        {"csp_id": "1A850001", "csp_name": "No Slab", "slab": "NO SLAB", "expected_incentive": 0.0, "period": "2026-10", "source_file": "x.xlsx", "transaction_type": "DFS PRIORITIES INCENTIVE"},
+        {"csp_id": "1A850002", "csp_name": "Paid Slab", "slab": "SLAB-1", "expected_incentive": 1200.0, "period": "2026-10", "source_file": "x.xlsx", "transaction_type": "DFS PRIORITIES INCENTIVE"},
+        {"csp_id": "1A850003", "csp_name": "Unpaid Slab", "slab": "SLAB-2", "expected_incentive": 1500.0, "period": "2026-10", "source_file": "x.xlsx", "transaction_type": "DFS PRIORITIES INCENTIVE"},
+    ]).to_csv(supplemental / "latest_dfs_incentive_counts.csv", index=False)
+    pd.DataFrame([
+        {"csp_id": "1A850002", "csp_name": "Paid Slab", "transaction_type": "DFS PRIORITIES INCENTIVE", "actual_commission": 1200},
+        {"csp_id": "1A850001", "csp_name": "No Slab", "transaction_type": "MONEY TRANSFER", "actual_commission": 10},
+        {"csp_id": "1A850003", "csp_name": "Unpaid Slab", "transaction_type": "MONEY TRANSFER", "actual_commission": 10},
+    ]).to_csv(commissions / "latest_commission.csv", index=False)
+    monkeypatch.setattr(upload_api, "DFS_COUNTS", supplemental / "latest_dfs_incentive_counts.csv")
+    monkeypatch.setattr(upload_api, "CM", commissions)
+    monkeypatch.setattr(upload_api, "load_metadata", lambda: {"commission": {"filename": "BC.xlsx", "period_start": "2026-10-01", "period_end": "2026-10-31"}})
+    result = upload_api.dfs_incentive_reconciliation()
+    by = {r["csp_id"]: r["status"] for r in result["rows"]}
+    assert by["1A850001"] == "NO_INCENTIVE_DUE"
+    assert by["1A850002"] == "MATCHED"
+    assert by["1A850003"] == "MISSING_IN_BC"          # a slab was earned and the bank paid nothing: a real exception
+    assert result["summary"]["matched"] == 2 and result["summary"]["exceptions"] == 1 and result["summary"]["no_incentive_due"] == 1

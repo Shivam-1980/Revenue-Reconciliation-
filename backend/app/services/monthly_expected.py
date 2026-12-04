@@ -101,7 +101,7 @@ def calculate_monthly_components(commission: pd.DataFrame, dfs_reconciliation: d
             matched_actual=float(actual_by.reindex(list(matched)).get("actual_amount",pd.Series(dtype=float)).fillna(0).sum())
             variance=round(actual_total-expected_total,2)
             item={"component":"m-ATM cash transaction incentive","amount":round(expected_total,2),"status":"VERIFIED",
-                  "formula":"sum over CSPs: min(uploaded monthly eligible m-ATM count × ₹3, ₹1,000)",
+                  "formula":"sum over CSPs: min(m-ATM cash-withdrawal count × ₹3, ₹1,000)",
                   "evidence":"Independent current-period CSP m-ATM source + SBI CM060; BC Report used only for actual paid amount",
                   "source_rows":int(len(src)),"notes":f"Source transactions={int(src['matm_transaction_count'].sum())}; CSP IDs present in both source and BC={len(matched)}; source-only CSPs={len(set(src_by.index)-set(actual_by.index))}; BC-only CSPs={len(set(actual_by.index)-set(src_by.index))}. Some source-only rows have zero expected; inspect per-CSP statuses. Expected and actual remain separate.",
                   "actual_amount":round(actual_total,2),"variance_actual_minus_expected":variance,

@@ -1061,14 +1061,14 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
       {showDfsInTypeTable && dfsAvailable && (dfsCommission?.rows || []).length > 0 && <div className="rr-loan-lead-detail rr-type-table-wrap">
         <div className="rr-card-head"><div><span className="rr-overline">DFS PRIORITIES INCENTIVE DETAILS</span><h3>CSP-wise slab payout matching</h3><p>Expected = SBI slab amount for the slab in the DFS sheet; actual = DFS PRIORITIES INCENTIVE paid in the BC report. Exceptions are listed first.</p></div></div>
         <table className="rr-type-table"><thead><tr><th>CSP ID</th><th>CSP name</th><th>Slab</th><th>Expected ₹</th><th>BC paid ₹</th><th>Difference ₹</th><th>Status</th></tr></thead>
-          <tbody>{[...dfsCommission.rows].sort((a,b)=>(a.status==='MATCHED')-(b.status==='MATCHED') || String(a.csp_id||'').localeCompare(String(b.csp_id||''))).map((r,i)=><tr key={`dfs-${r.csp_id||'unresolved'}-${i}`}>
+          <tbody>{[...dfsCommission.rows].sort((a,b)=>(['MATCHED','NO_INCENTIVE_DUE'].includes(a.status))-(['MATCHED','NO_INCENTIVE_DUE'].includes(b.status)) || String(a.csp_id||'').localeCompare(String(b.csp_id||''))).map((r,i)=><tr key={`dfs-${r.csp_id||'unresolved'}-${i}`}>
             <td>{r.csp_id || <small>Not identified</small>}</td>
             <td>{r.csp_name || r.bc_csp_name || '—'}{r.bc_csp_name && r.csp_name && r.bc_csp_name.replace(/\s+/g,' ').toUpperCase() !== String(r.csp_name).replace(/\s+/g,' ').toUpperCase() && <small>BC: {r.bc_csp_name}</small>}</td>
             <td>{r.slab ? String(r.slab).replace('SLAB-','Slab-') : '—'}</td>
             <td>{r.expected_incentive==null ? 'N/A' : money2(r.expected_incentive)}</td>
             <td>{r.actual_commission==null ? 'N/A' : money2(r.actual_commission)}</td>
             <td>{r.variance_actual_minus_expected==null ? 'N/A' : signed(r.variance_actual_minus_expected)}</td>
-            <td><span className={`rr-type-status ${r.status==='MATCHED' ? 'good' : 'warn'}`}>{String(r.status||'').replaceAll('_',' ').toLowerCase()}</span></td>
+            <td><span className={`rr-type-status ${['MATCHED','NO_INCENTIVE_DUE'].includes(r.status) ? 'good' : 'warn'}`}>{String(r.status||'').replaceAll('_',' ').toLowerCase()}</span></td>
           </tr>)}</tbody>
         </table>
       </div>}
