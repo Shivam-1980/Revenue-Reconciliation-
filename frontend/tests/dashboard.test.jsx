@@ -138,6 +138,16 @@ describe("dashboard", () => {
       expect(text()).toMatch(/m-ATM Cash Transaction Incentive/);
     });
 
+    it("numbers the upload cards 1, 2, 3 ... in order, never repeating a number", async () => {
+      await boot({ withData: false });
+      await navTo("Data Upload");
+      await until(() => document.querySelectorAll("input[type=file]").length >= 8, "the upload cards");
+      const numbers = [...document.querySelectorAll(".upload-grid h3, .upload-grid h4, .upload-grid strong")]
+        .map((el) => /^(\d+)\.\s/.exec(el.textContent.trim())).filter(Boolean).map((m) => Number(m[1]));
+      expect(numbers.length).toBeGreaterThanOrEqual(8);
+      expect(numbers).toEqual(numbers.map((_, i) => i + 1));
+    });
+
     it("accepts a file and shows the validation result", async () => {
       await boot({ withData: false, upload: "ok" });
       await pickFile("m-ATM Cash Transaction Incentive");
