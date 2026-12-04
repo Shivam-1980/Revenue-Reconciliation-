@@ -28,11 +28,14 @@ tx["csp"] = tx.csp_id.astype(str).str.strip().str.upper()
 tx["amt"] = num(tx.amount)
 ok_rows = tx[tx.status.astype(str).str.upper().eq("SUCCESS")].copy()
 cs = c[~supp]
+ok_rows["typ"] = ok_rows.transaction_type.map(norm)
+sss0 = ok_rows[ok_rows.typ == "CUSTOMER ENROLL FOR SSS"]
+print(f"   note: {len(sss0)} CUSTOMER ENROLL FOR SSS rows (Rs {sss0.amt.sum():,.0f}) are replaced by the PMJJBY/PMSBY source by design")
+ok_rows = ok_rows[ok_rows.typ != "CUSTOMER ENROLL FOR SSS"].copy()
 eng_n = int(num(cs.successful_transactions).sum())
 check("1a successful txn count: raw file == engine groups", len(ok_rows) == eng_n, f"raw {len(ok_rows)} engine {eng_n}")
 check("1b successful txn amount: raw file == engine groups", abs(ok_rows.amt.sum() - num(cs.transaction_amount).sum()) < 0.5,
       f"raw {ok_rows.amt.sum():.2f} engine {num(cs.transaction_amount).sum():.2f}")
-ok_rows["typ"] = ok_rows.transaction_type.map(norm)
 per = ok_rows.groupby("csp").size()
 eng = cs.groupby("csp_id").successful_transactions.sum()
 idx = per.index.union(eng.index)
@@ -153,4 +156,47 @@ check("7d percentages within 0..100", all(0 <= s[k] <= 100 for k in ("accuracy_p
 g = s["groups"]
 check("7e group buckets add up to comparable (within tolerance + shortfall + excess)", g["comparable"] == g["within_tolerance"] + g["shortfall"] + g["excess"], str(g))
 print("   scorecard:", s["accuracy_pct"], s["coverage_pct"], s["overall_pct"])
+# ---- 8. THE PRODUCTS THAT USED TO WAIT FOR EVIDENCE, re-derived independently
+from app.services.product_coverage import build_bc_product_coverage
+rate_of = lambda a: 20.0 if a < 100 else 30.0 if a < 500 else 40.0 if a < 1000 else 50.0
+init = ok_rows[ok_rows.typ == "INITIAL DEPOSIT"].copy()
+if len(init):
+    init["bucket"] = init.amt.map(lambda a: resolve_transaction_type("INITIAL DEPOSIT", a))
+    init["e"] = init.amt.map(rate_of)
+    want = init.groupby(["csp", "bucket"]).e.sum()
+    got = mapped[mapped.transaction_type.eq("INITIAL DEPOSIT")].set_index(["csp_id", "join_type"]).expected_commission
+    got = got[~got.index.duplicated()]
+    both = want.index.intersection(got.index)
+    bad = [(k, want[k], got[k]) for k in both if pd.isna(got[k]) or abs(want[k] - got[k]) > 0.005]
+    check("8a account opening == count x e-KYC rate (20/30/40/50) per CSP+bucket", len(both) == len(want) and not bad,
+          f"{len(want)} groups, {len(both)} in engine, {len(bad)} differ" + (f"; e.g. {bad[:2]}" if bad else ""))
+imps = ok_rows[ok_rows.typ == "IMPS MONEY TRANSFER"].copy()
+if len(imps):
+    def _imps(a):
+        fee = min(max(a * 0.7 / 100, 10), 35)
+        v = min(max(fee * 80 / 100, 8), 28)
+        return np.sign(v) * np.floor(np.round(abs(v) * 100, 6) + 0.5) / 100
+    imps["e"] = imps.amt.map(_imps)
+    want = imps.groupby("csp").e.sum()
+    got = mapped[mapped.transaction_type.eq("IMPS MONEY TRANSFER")].set_index("csp_id").expected_commission
+    got = got[~got.index.duplicated()]
+    bad = [(k, round(want[k], 2), got.get(k)) for k in want.index if pd.isna(got.get(k)) or abs(want[k] - got[k]) > 0.005]
+    check("8b IMPS Money Transfer == IMPS Cash schedule per CSP", not bad, f"{len(want)} CSPs, {len(bad)} differ" + (f"; e.g. {bad[:2]}" if bad else ""))
+pb = c[c.transaction_type.eq("PASSBOOK PRINTING") & num(c.verified_expected_commission).notna()]
+if len(pb):
+    unit = num(pb.verified_expected_commission) / num(pb.successful_transactions)
+    same = (num(pb.successful_transactions) == num(pb.report_base))
+    check("8c passbook compared only where bank count == source count, at Rs 5 or Rs 6 per print",
+          same.all() and (((unit - 5).abs() < 1e-6) | ((unit - 6).abs() < 1e-6)).all(), f"{len(pb)} CSPs")
+    paid = num(pb.actual_commission) / num(pb.report_base)
+    check("8d the bank paid exactly Rs 5 or Rs 6 per print on those CSPs", (((paid - 5).abs() < 1e-6) | ((paid - 6).abs() < 1e-6)).all())
+cov = build_bc_product_coverage(bc.assign(transaction_type=bc.transaction_type), c)
+raw_types = set(bc.transaction_type.astype(str).str.strip().str.upper().unique())
+check("8e every product in the bank report is listed on the dashboard", {p["product"] for p in cov["products"]} == raw_types,
+      f"{len(raw_types)} in bank report, {cov['total']} listed")
+check("8f bank commission is conserved across the product list", abs(sum(p["bc_commission"] or 0 for p in cov["products"]) - bc.amt.sum()) < 0.5,
+      f"{sum(p['bc_commission'] or 0 for p in cov['products']):.2f} vs {bc.amt.sum():.2f}")
+check("8g every product has exactly one status", cov["total"] == cov["with_data"] + cov["monthly_control"] + cov["data_not_available"], f"{cov['with_data']}+{cov['monthly_control']}+{cov['data_not_available']}")
+print(f"   {cov['total']} products: {cov['with_data']} reconciled, {cov['monthly_control']} monthly controls, {cov['data_not_available']} data not available")
+
 print("RESULT:", "ALL PASS" if all(res) else f"{res.count(False)} FAILED of {len(res)}")
