@@ -1222,6 +1222,13 @@ def aggregate_by_transaction_type(r):
     # RD ACCOUNT / RD ACCOUNT OPENING / OPENING OF RD ACCOUNTS are the same product as RD OPEN: show one row.
     x['display_transaction_type']=x['display_transaction_type'].replace({'RD ACCOUNT':'RD OPEN','RD ACCOUNT OPENING':'RD OPEN','OPENING OF RD ACCOUNTS':'RD OPEN'})
 
+    # The bank pays account opening in four deposit slabs and lists them as four products. Show one row per slab (named exactly as the
+    # BC report names it) instead of folding them into a single INITIAL DEPOSIT row, so the table lines up with the BC sheet product by product.
+    if 'join_type' in x.columns:
+        slab = x['join_type'].astype(str).str.strip().str.upper()
+        is_slab = x['display_transaction_type'].eq('INITIAL DEPOSIT') & slab.isin(set(ACCOUNT_OPEN_TYPES.values()))
+        x.loc[is_slab,'display_transaction_type'] = slab[is_slab]
+
     # Only operational BC categories that map to a Success transaction type are
     # included in this table. Incentives, average-balance and penalties remain in
     # the dedicated BC workbook controls.

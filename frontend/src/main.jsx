@@ -772,6 +772,8 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
   const showLoanLeadInTypeTable = (type === 'All Transaction Types' || type === 'LOAN LEAD GENERATION' || type === 'Loan Lead Generation')
     && (!search || 'loan lead generation activities'.includes(search.trim().toLowerCase()) || 'loan lead generation'.includes(search.trim().toLowerCase()));
   const loanLeadAvailable = Boolean(loanLeadCommission?.available);
+  // The bank lists each loan product as its own line; show one row per product when the BC report has them.
+  const loanLeadBcProducts = (Array.isArray(summary?.bc_product_coverage?.products) ? summary.bc_product_coverage.products : []).filter(p => /LOAN LEAD GENERATION$/.test(String(p.product||'').toUpperCase()) && p.status === 'MONTHLY_CONTROL');
   const loanLeadSummary = loanLeadCommission?.summary || {};
   const showTabInTypeTable = (type === 'All Transaction Types' || type === 'TAB FINANCIAL TRANSACTION INCENTIVE' || type === 'TAB Incentive')
     && (!search || 'tab financial transaction incentive'.includes(search.trim().toLowerCase()) || 'tab incentive'.includes(search.trim().toLowerCase()));
@@ -805,7 +807,7 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
   const noDataProducts = (Array.isArray(productCoverage.products) ? productCoverage.products : []).filter(p => p.status === 'DATA_NOT_AVAILABLE'
     && (type === 'All Transaction Types' || type === p.product)
     && (!search || p.product.toLowerCase().includes(search.trim().toLowerCase()) || 'data not available'.includes(search.trim().toLowerCase())));
-  const typeTableCount = noDataProducts.length + visibleTypes.length + (showRuralInTypeTable ? 1 : 0) + (showDfsInTypeTable ? 1 : 0) + (showWomenInTypeTable ? 1 : 0) + (showTabInTypeTable ? 1 : 0) + (showLoanLeadInTypeTable ? 1 : 0) + (showPrinterReimbursementInTypeTable ? 1 : 0) + (showMatmInTypeTable ? 1 : 0) + (showPenaltyInTypeTable ? 1 : 0);
+  const typeTableCount = noDataProducts.length + visibleTypes.length + (showRuralInTypeTable ? 1 : 0) + (showDfsInTypeTable ? 1 : 0) + (showWomenInTypeTable ? 1 : 0) + (showTabInTypeTable ? 1 : 0) + (showLoanLeadInTypeTable ? Math.max(1, loanLeadBcProducts.length) : 0) + (showPrinterReimbursementInTypeTable ? 1 : 0) + (showMatmInTypeTable ? 1 : 0) + (showPenaltyInTypeTable ? 1 : 0);
   const topCsps = [...visibleCsps].sort((a,b)=>Math.abs(Number(b.variance||0))-Math.abs(Number(a.variance||0))).slice(0,8);
   const topTypes = [...visibleTypes].sort((a,b)=>Number(b.txns||0)-Number(a.txns||0)).slice(0,8);
   const maxType = Math.max(1,...topTypes.map(x=>Number(x.txns||0)));
@@ -1015,7 +1017,17 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
             <td>{!tabAvailable || tabSummary.variance_actual_minus_expected==null ? 'N/A' : signed(tabSummary.variance_actual_minus_expected)}</td>
             <td><span className={`rr-type-status ${tabAvailable && Number(tabSummary.matched||0)===Number(tabSummary.control_groups||0) ? 'good' : 'warn'}`}>{tabAvailable ? `${fmt(tabSummary.matched||0)} matched / ${fmt(Math.max(0,Number(tabSummary.control_groups||0)-Number(tabSummary.matched||0)))} exceptions` : (tabCommission?.status || 'TAB source required')}</span></td>
           </tr>}
-          {showLoanLeadInTypeTable && <tr key="loan-lead-generation-control" className="rr-rural-monthly-control">
+          {showLoanLeadInTypeTable && loanLeadBcProducts.map(p => <tr key={`loan-lead-${p.product}`} className="rr-rural-monthly-control">
+            <td><b>{p.product}</b><small>Loan lead commission on sanction limit · paid by the bank on {fmt(p.csp_count || 0)} CSPs</small></td>
+            <td>{loanLeadAvailable ? fmt(loanLeadSummary.unique_lead_count || 0) : 'N/A'}<small>{loanLeadAvailable ? 'unique leads in the loan lead sheet (all loan products)' : (loanLeadCommission?.message || 'Upload current-period Loan Lead sheet')}</small></td>
+            <td>{p.bc_count==null ? 'N/A' : fmt(p.bc_count)}<small>BC count</small></td>
+            <td>N/A<small>Lead count is not a transaction count</small></td>
+            <td>N/A<small>Sanction limit needed to compute</small></td>
+            <td>{p.bc_commission==null ? 'N/A' : money2(p.bc_commission)}<small>BC commission</small></td>
+            <td>N/A<small>Amount variance blocked until sanction base + GST treatment verified</small></td>
+            <td><span className="rr-type-status warn">Sanction data required<small>Details below</small></span></td>
+          </tr>)}
+          {showLoanLeadInTypeTable && loanLeadBcProducts.length===0 && <tr key="loan-lead-generation-control" className="rr-rural-monthly-control">
             <td><b>LOAN LEAD GENERATION</b><small>SBI commission on sanction limit · Home/Vehicle 0.50%, Mudra 0.25%, Personal/P-Segment Gold/Agri Gold 0.10% + GST</small></td>
             <td>{loanLeadAvailable ? fmt(loanLeadSummary.rows || 0) : 'N/A'}<small>{loanLeadAvailable ? `${fmt(loanLeadSummary.unique_lead_count || 0)} unique leads · ${(loanLeadSummary.periods || []).join(', ')}` : (loanLeadCommission?.message || 'Upload current-period Loan Lead sheet')}</small></td>
             <td>{loanLeadAvailable ? fmt(loanLeadSummary.count_matched_groups || 0) : 'N/A'}<small>matched CSP + product count groups</small></td>

@@ -89,7 +89,7 @@ describe("dashboard", () => {
     await runReconciliation();
     const rows = [...document.querySelectorAll(".rr-type-table tbody tr")].map((r) => r.textContent);
     expect(rows.length).toBeGreaterThan(3);
-    for (const product of ["STDR OPEN", "RD OPEN", "CASH WITHDRAWAL"]) {
+    for (const product of ["STDR OPEN", "RD OPEN", "CASH WITHDRAWAL", "PERSONAL LOAN LEAD GENERATION", "P SEGMENT GOLD LOAN LEAD GENERATION"]) {
       expect(rows.filter((r) => r.toUpperCase().startsWith(product)).length, product).toBe(1);
     }
     expect(rows.find((r) => r.toUpperCase().startsWith("STDR OPEN"))).toMatch(/Data not available/);

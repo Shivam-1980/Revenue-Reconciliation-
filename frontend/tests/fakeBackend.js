@@ -13,10 +13,12 @@ export const summary = {
   bc_reported_gross_commission: 110000, bc_report_total_commission: 110000, penalty_amount: 2000,
   penalty_assessment: { amount: 2000, rows: 2, status: "Calculated from BC source", source: "BC.xlsx", is_verified: true },
   upload_sources: {}, product_wise_commission: [],
-  bc_product_coverage: { total: 4, with_data: 1, monthly_control: 0, data_not_available: 3, data_not_available_commission: 3219440.12, products: [
+  bc_product_coverage: { total: 6, with_data: 1, monthly_control: 2, data_not_available: 3, data_not_available_commission: 3219440.12, products: [
     { product: "PMSBY", status: "RECONCILED", remark: "", bc_count: 5347, bc_commission: 5347, csp_count: 409 },
     { product: "AVERAGE BALANCE MAINTENANCE", status: "DATA_NOT_AVAILABLE", remark: "Transaction data not available", bc_count: 1779558.42, bc_commission: 3219414.12, csp_count: 326 },
     { product: "STDR OPEN", status: "DATA_NOT_AVAILABLE", remark: "Transaction data not available", bc_count: 18, bc_commission: 810, csp_count: 12 },
+    { product: "PERSONAL LOAN LEAD GENERATION", status: "MONTHLY_CONTROL", remark: "", bc_count: 2, bc_commission: 1180, csp_count: 2 },
+    { product: "P SEGMENT GOLD LOAN LEAD GENERATION", status: "MONTHLY_CONTROL", remark: "", bc_count: 1, bc_commission: 118, csp_count: 1 },
     { product: "NEFT", status: "DATA_NOT_AVAILABLE", remark: "Transaction data not available", bc_count: 5, bc_commission: 26, csp_count: 1 },
   ] }, settlement_rule_coverage: 95, rate_rule_coverage: 98,
 };
