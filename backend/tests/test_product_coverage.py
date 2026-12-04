@@ -60,3 +60,17 @@ def test_products_without_data_are_listed_last_and_largest_first():
 def test_empty_inputs_do_not_break_the_dashboard():
     assert build_bc_product_coverage(pd.DataFrame(), pd.DataFrame())["total"] == 0
     assert build_bc_product_coverage(None, None)["products"] == []
+
+
+def test_a_monthly_control_whose_row_is_not_drawn_is_listed_as_data_not_available():
+    bank = pd.DataFrame([("1A850001", "PENALTY FOR CSP INACTIVITY", None, 0.0)], columns=["csp_id", "transaction_type", "report_base", "actual_commission"])
+    assert _by_name(build_bc_product_coverage(bank, _result()))["PENALTY FOR CSP INACTIVITY"]["status"] == MONTHLY_CONTROL
+    hidden = build_bc_product_coverage(bank, _result(), controls_not_shown=["PENALTY FOR CSP INACTIVITY"])
+    assert _by_name(hidden)["PENALTY FOR CSP INACTIVITY"]["status"] == DATA_NOT_AVAILABLE
+
+
+def test_a_product_that_only_appears_in_one_month_is_still_listed():
+    """Sep/Aug carry products Oct does not (for example Lakshya campaign incentive): nothing is hard-coded to one month."""
+    bank = pd.DataFrame([("1A850001", "LAKSHYA DEPOSIT MOBILISATION CAMPAIGN INCENTIVE", 0, 5000.0)], columns=["csp_id", "transaction_type", "report_base", "actual_commission"])
+    p = _by_name(build_bc_product_coverage(bank, _result()))["LAKSHYA DEPOSIT MOBILISATION CAMPAIGN INCENTIVE"]
+    assert p["status"] == DATA_NOT_AVAILABLE and p["bc_commission"] == 5000.0

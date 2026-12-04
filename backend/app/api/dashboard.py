@@ -757,7 +757,8 @@ def summary():
 
     # Every product the bank paid on this month, and whether we hold transaction data to reconcile it.
     from app.services.product_coverage import build_bc_product_coverage
-    bc_product_coverage = build_bc_product_coverage(cm, r)
+    _hidden_controls = [] if int((penalty or {}).get('rows') or 0) > 0 else ['PENALTY FOR CSP INACTIVITY']
+    bc_product_coverage = build_bc_product_coverage(cm, r, _hidden_controls)
 
     # ------------------------------------------------------------------
     # Source-count reconciliation control
