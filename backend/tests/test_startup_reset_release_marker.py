@@ -32,3 +32,10 @@ def test_startup_reset_preserves_durable_reconciliation_history():
     assert "'audit': ['latest_condition_audit.csv', 'latest_condition_summary.json']" in script
     assert "run_log.csv" not in script.split("clear_patterns = {", 1)[1].split("    }", 1)[0]
     assert "reconciliation_history" not in script.split("clear_patterns = {", 1)[1].split("    }", 1)[0]
+
+
+def test_run_backend_bat_clears_the_workspace_before_a_new_backend_starts():
+    bat = (ROOT / "run_backend.bat").read_text(encoding="utf-8")
+    assert "reset_initial_data.py" in bat
+    # only after the "port already in use" checks (a running backend is never wiped) and before uvicorn starts
+    assert bat.index("LISTENING") < bat.index("reset_initial_data.py") < bat.index("uvicorn app.main:app")

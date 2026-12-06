@@ -36,6 +36,15 @@ if not errorlevel 1 (
   pause
   exit /b 1
 )
+REM A NEW backend process always starts with an empty current workspace (uploads and results of the last session are cleared;
+REM saved months stay in the database/history). start.bat does the same before it gets here; this keeps run_backend.bat safe on its own.
+"%PY%" reset_initial_data.py
+if errorlevel 1 (
+  echo ERROR: Could not initialize a clean upload state.
+  >>"%LOG%" echo [%DATE% %TIME%] ERROR: reset_initial_data.py failed.
+  pause
+  exit /b 1
+)
 echo Starting FastAPI backend on http://127.0.0.1:8000
 >>"%LOG%" echo.
 >>"%LOG%" echo [%DATE% %TIME%] Starting backend using "%PY%"
