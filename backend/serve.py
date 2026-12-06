@@ -33,7 +33,7 @@ def network_problem(host, https, proxy):
     That is only allowed with HTTPS (or behind your own TLS proxy), so passwords, keys and data never travel unlocked."""
     if host in LOOPBACK or https or proxy:
         return None
-    return (f"EKO_BIND_HOST={host} would open the app to the network over plain HTTP. Set EKO_HTTPS=true in backend\.env "
+    return (f"EKO_BIND_HOST={host} would open the app to the network over plain HTTP. Set EKO_HTTPS=true in backend\\.env "
             "(or EKO_BEHIND_PROXY=true behind your own HTTPS proxy), then start again.")
 
 

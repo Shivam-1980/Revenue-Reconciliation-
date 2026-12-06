@@ -899,23 +899,6 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
       <div><div className="rr-control-icon teal"><ShieldCheck size={16}/></div><span>Rural Commission controls</span><b>{ruralAvailable ? `${fmt(ruralMatched)} / ${fmt(ruralGroups)}` : 'N/A'}</b><small>{ruralAvailable ? 'Matched / total Rural CSP controls; tracked separately' : 'Current-period Rural CSP source required'}</small></div>
     </section>
 
-    <section className="rr-card rr-product-commission-card">
-      <div className="rr-card-head">
-        <div><span className="rr-overline">INITIAL DEPOSIT · CM001–CM006</span><h3>Initial Deposit amount-slab calculation</h3><p>Slabs are calculated from the current successful-transaction upload. e-KYC and OVD totals are conditional scenarios only until account-level KYC evidence is supplied.</p></div>
-        <span className={`rr-status ${initialDepositCalc.status==='CONDITIONAL_KYC_EVIDENCE_REQUIRED'?'warn':'good'}`}>{initialDepositCalc.status==='CONDITIONAL_KYC_EVIDENCE_REQUIRED'?'KYC evidence required':'Source status'}</span>
-      </div>
-      <div className="rr-product-summary">
-        <div className="rr-financial-number"><span>Initial Deposit transactions</span><b>{fmt(initialDepositCalc.successful_transactions||0)}</b><small>{fmt(initialDepositCalc.unique_csps||0)} CSPs · deposit amount {money2(initialDepositCalc.amount_total||0)}</small></div>
-        <div className="rr-financial-number"><span>e-KYC scenario</span><b>{initialDepositCalc.conditional_ekyc_total==null?'N/A':money2(initialDepositCalc.conditional_ekyc_total)}</b><small>CM001–CM004; not verified payable commission</small></div>
-        <div className="rr-financial-number"><span>Non-e-KYC + OVD scenario</span><b>{initialDepositCalc.conditional_ovd_total==null?'N/A':money2(initialDepositCalc.conditional_ovd_total)}</b><small>CM005–CM006; not verified payable commission</small></div>
-      </div>
-      <div className="rr-product-table-wrap"><table className="rr-product-table"><thead><tr><th>Deposit amount slab</th><th>Transactions</th><th>CSPs</th><th>Deposit amount</th><th>e-KYC scenario</th><th>OVD scenario</th></tr></thead><tbody>
-        {initialDepositSlabs.map(row=><tr key={row.slab_key}><td><b>{row.label}</b></td><td>{fmt(row.transactions)}</td><td>{fmt(row.unique_csps)}</td><td>{money2(row.deposit_amount)}</td><td>{money2(row.conditional_ekyc_commission)}</td><td>{money2(row.conditional_ovd_commission)}</td></tr>)}
-        {initialDepositSlabs.length===0&&<tr><td colSpan="6" className="rr-no-data">Upload the current successful transaction file to calculate Initial Deposit slabs.</td></tr>}
-      </tbody></table></div>
-      <div className="rr-control-foot"><span><AlertTriangle size={14}/> Verified expected commission: <b>N/A until KYC/OVD evidence is available</b></span><span>Excluded from settlement variance and reconciliation KPI</span></div>
-    </section>
-
     <section className="rr-settlement-bridge">
       <div className="rr-card">
         <div className="rr-card-head"><div><span className="rr-overline">BC SETTLEMENT BRIDGE</span><h3>Gross commission → penalty → net payable</h3><p>Direct control from the uploaded BC workbook. Penalty is shown separately and is never mixed into transaction commission reconciliation.</p></div><span className={`rr-status ${summary?.penalty_assessment?.is_verified?'good':'warn'}`}>{summary?.penalty_assessment?.is_verified?'Verified':'Evidence required'}</span></div>
@@ -972,16 +955,16 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
             const statusClass=statusLabel==='Matched'?'good':statusLabel==='Count mismatch'||statusLabel==='Missing commission'?'warn':'neutral';
             return <tr key={r.type||i}><td><b>{r.type}</b><small>{r.type==='PASSBOOK PRINTING'?'CSP-wise passbook count control':`${fmt(r.amount)} transaction value`}</small></td><td>{fmt(r.txns)}</td><td>{r.reportBase==null?'N/A':fmt(r.reportBase)}</td><td className={Math.abs(cd)>0?'warn-text':''}>{r.countVariance==null?'N/A':(cd>0?`+${fmt(cd)}`:fmt(cd))}</td><td>{exp==null?(r.type==='INITIAL DEPOSIT'?'KYC/OVD required':r.type==='PASSBOOK PRINTING'?'Rate/geography unresolved':'N/A'):money2(exp)}</td><td>{act==null?'N/A':money2(act)}</td><td className={gap!=null&&Math.abs(Number(gap))>0.005?(Number(gap)>0?'warn-text':'good-text'):''}>{gap==null?(r.type==='INITIAL DEPOSIT'?'Conditional':r.type==='PASSBOOK PRINTING'?'Needs source/rate':'N/A'):signed(gap)}</td><td><span className={`rr-type-status ${statusClass}`}>{r.type==='INITIAL DEPOSIT'&&exp==null?'KYC/OVD evidence required':r.type==='PASSBOOK PRINTING'?(exp==null?'Rate/geography unresolved':'Provisional · cap unverified'):statusLabel}</span></td></tr>
           })}
-          {showPenaltyInTypeTable && <tr key="csp-inactivity-penalty-control" className="rr-rural-monthly-control">
-            <td><b>PENALTY FOR CSP INACTIVITY</b><small>SBI deduction · ₹1,000 per penalised CSP · not a transaction count</small></td>
-            <td>N/A<small>No successful-transaction source</small></td>
+          {showPenaltyInTypeTable && (() => { const pr = penaltyInfo.sheet_reconciliation; return <tr key="csp-inactivity-penalty-control" className="rr-rural-monthly-control">
+            <td><b>PENALTY FOR CSP INACTIVITY</b><small>{pr ? 'Penalty sheet in the BC workbook vs penalty lines deducted · matched CSP by CSP' : 'SBI deduction · ₹1,000 per penalised CSP · not a transaction count'}</small></td>
+            <td>{pr ? fmt(pr.sheet_csp_count) : 'N/A'}<small>{pr ? 'CSPs in the Inactive CSP Penalty sheet' : 'No successful-transaction source'}</small></td>
             <td>{fmt(penaltyInfo.rows)}<small>penalised CSP lines in BC report</small></td>
-            <td>N/A<small>Deduction, not a transaction count</small></td>
-            <td>N/A<small>Inactivity evidence not in sources</small></td>
+            <td>{pr ? fmt(Number(penaltyInfo.rows||0) - Number(pr.sheet_csp_count||0)) : 'N/A'}<small>{pr ? 'BC lines − penalty-sheet CSPs' : 'Deduction, not a transaction count'}</small></td>
+            <td>{pr ? `−${money2(pr.sheet_amount)}` : 'N/A'}<small>{pr ? 'per Inactive CSP Penalty sheet' : 'Inactivity evidence not in sources'}</small></td>
             <td>{penaltyInfo.amount == null ? 'N/A' : `−${money2(penaltyInfo.amount)}`}<small>deducted by BC</small></td>
-            <td>N/A</td>
-            <td><span className="rr-type-status neutral">Deduction<small>Same amount as the settlement bridge</small></span></td>
-          </tr>}
+            <td>{pr ? signed(Number(pr.difference||0)) : 'N/A'}</td>
+            <td><span className={`rr-type-status ${pr ? (pr.status === 'MATCHED' ? 'good' : 'warn') : 'neutral'}`}>{pr ? (pr.status === 'MATCHED' ? `${fmt(pr.matched_csps)} CSPs matched` : `${fmt(pr.mismatched_csps)} CSPs differ`) : 'Deduction'}<small>{pr ? 'Both are bank statements; no inactivity rule is recalculated' : 'Same amount as the settlement bridge'}</small></span></td>
+          </tr>; })()}
           {showPrinterReimbursementInTypeTable && <tr key="passbook-printer-cost-reimbursement-control" className="rr-rural-monthly-control">
             <td><b>PASSBOOK PRINTER COST REIMBURSEMENT</b><small>SBI monthly reimbursement · ₹610 per active and deployed printer-month</small></td>
             <td>{printerReimbursementControl.actual_paid_printer_months == null ? 'N/A' : fmt(printerReimbursementControl.actual_paid_printer_months)}<small>BC-reported paid printer-months; not eligibility proof</small></td>
@@ -1103,6 +1086,23 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
         </table>
       </div>}
       <div className="rr-card-foot"><span>Showing all comparable and non-comparable transaction types from the current reconciliation run.</span><button className="rr-btn rr-secondary small" onClick={onShowFilters}><Filter size={14}/> Filter by type (Transaction Analysis)</button></div>
+    </section>
+
+    <section className="rr-card rr-product-commission-card">
+      <div className="rr-card-head">
+        <div><span className="rr-overline">INITIAL DEPOSIT · CM001–CM006</span><h3>Initial Deposit amount-slab calculation</h3><p>Slabs are calculated from the current successful-transaction upload. e-KYC and OVD totals are conditional scenarios only until account-level KYC evidence is supplied.</p></div>
+        <span className={`rr-status ${initialDepositCalc.status==='CONDITIONAL_KYC_EVIDENCE_REQUIRED'?'warn':'good'}`}>{initialDepositCalc.status==='CONDITIONAL_KYC_EVIDENCE_REQUIRED'?'KYC evidence required':'Source status'}</span>
+      </div>
+      <div className="rr-product-summary">
+        <div className="rr-financial-number"><span>Initial Deposit transactions</span><b>{fmt(initialDepositCalc.successful_transactions||0)}</b><small>{fmt(initialDepositCalc.unique_csps||0)} CSPs · deposit amount {money2(initialDepositCalc.amount_total||0)}</small></div>
+        <div className="rr-financial-number"><span>e-KYC scenario</span><b>{initialDepositCalc.conditional_ekyc_total==null?'N/A':money2(initialDepositCalc.conditional_ekyc_total)}</b><small>CM001–CM004; not verified payable commission</small></div>
+        <div className="rr-financial-number"><span>Non-e-KYC + OVD scenario</span><b>{initialDepositCalc.conditional_ovd_total==null?'N/A':money2(initialDepositCalc.conditional_ovd_total)}</b><small>CM005–CM006; not verified payable commission</small></div>
+      </div>
+      <div className="rr-product-table-wrap"><table className="rr-product-table"><thead><tr><th>Deposit amount slab</th><th>Transactions</th><th>CSPs</th><th>Deposit amount</th><th>e-KYC scenario</th><th>OVD scenario</th></tr></thead><tbody>
+        {initialDepositSlabs.map(row=><tr key={row.slab_key}><td><b>{row.label}</b></td><td>{fmt(row.transactions)}</td><td>{fmt(row.unique_csps)}</td><td>{money2(row.deposit_amount)}</td><td>{money2(row.conditional_ekyc_commission)}</td><td>{money2(row.conditional_ovd_commission)}</td></tr>)}
+        {initialDepositSlabs.length===0&&<tr><td colSpan="6" className="rr-no-data">Upload the current successful transaction file to calculate Initial Deposit slabs.</td></tr>}
+      </tbody></table></div>
+      <div className="rr-control-foot"><span><AlertTriangle size={14}/> Verified expected commission: <b>N/A until KYC/OVD evidence is available</b></span><span>Excluded from settlement variance and reconciliation KPI</span></div>
     </section>
 
     <section className="rr-control-summary-grid">

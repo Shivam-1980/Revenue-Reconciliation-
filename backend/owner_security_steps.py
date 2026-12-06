@@ -76,7 +76,7 @@ def main():
         where = ask("Backup folder (OneDrive folder, external drive or network path)", str(Path.home() / "OneDrive" / "EkoBackups"))
         off, why = sp.backup_is_off_disk(where)
         print(("Good: " if off else "Not good enough: ") + why)
-        if (off or yes("This is still the same disk. Use it anyway?")) and yes(f"Write EKO_BACKUP_DIR={where} to backend\.env and make a backup there now?"):
+        if (off or yes("This is still the same disk. Use it anyway?")) and yes(f"Write EKO_BACKUP_DIR={where} to backend\\.env and make a backup there now?"):
             Path(where).mkdir(parents=True, exist_ok=True)
             ENV.write_text(set_env_value(ENV.read_text(encoding="utf-8") if ENV.exists() else "", "EKO_BACKUP_DIR", where), encoding="utf-8")
             env = {**os.environ, "EKO_BACKUP_DIR": where}

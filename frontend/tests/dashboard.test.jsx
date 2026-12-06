@@ -69,6 +69,8 @@ describe("dashboard", () => {
     expect(rows.some((r) => r.includes("RD OPEN"))).toBe(true);
     expect(rows.some((r) => r.includes("RD ACCOUNT"))).toBe(false);
     expect(rows.some((r) => r.includes("PENALTY FOR CSP INACTIVITY") && r.includes("2,000"))).toBe(true);
+    // the penalty sheet in the BC workbook is matched with the deducted lines, CSP by CSP
+    expect(rows.find((r) => r.includes("PENALTY FOR CSP INACTIVITY"))).toMatch(/2 CSPs matched/);
   });
 
   it("lists every product the bank paid on, with 'Data not available' for the ones without transaction data", async () => {
@@ -105,6 +107,14 @@ describe("dashboard", () => {
     // the headline count is the number of rows in the main table
     const headline = [...document.querySelectorAll(".rr-type-summary-strip > div")].find((d) => /Transaction types \/ controls/.test(d.textContent));
     expect(Number(headline.querySelector("b").textContent.replace(/,/g, ""))).toBe(mainRows.length);
+  });
+
+  it("shows the Initial Deposit slab card below the transaction-type table, not above it", async () => {
+    await boot({ withData: true });
+    await runReconciliation();
+    const typeCard = await until(() => document.querySelector(".rr-type-reconciliation-card"), "the transaction-type card");
+    const slabCard = await until(() => [...document.querySelectorAll("section")].find((x) => /Initial Deposit amount-slab calculation/.test(x.textContent) && x.querySelectorAll("section").length === 0), "the Initial Deposit card");
+    expect(typeCard.compareDocumentPosition(slabCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("has no Filters button on the Dashboard", async () => {

@@ -83,6 +83,41 @@ def _penalty_assessment(cm: pd.DataFrame, tx: pd.DataFrame, meta: dict):
 
 
 
+def _penalty_sheet_reconciliation(cm: pd.DataFrame, controls: dict):
+    """Match the BC workbook's own 'Inactive CSP Penalty' sheet (who was penalised and how much) with the penalty lines the
+    CSP-wise commission sheet deducts, CSP by CSP. Both sheets come from the bank, so this is a control between two bank
+    statements, not a calculation of who should have been penalised."""
+    rows = (controls or {}).get('inactive_penalty_rows')
+    if not rows or cm is None or cm.empty or 'transaction_type' not in cm.columns or 'csp_id' not in cm.columns:
+        return None
+    sheet = {}
+    for r in rows:
+        key = str(r.get('csp_id') or '').strip().upper()
+        if key:
+            sheet[key] = sheet.get(key, 0.0) + float(r.get('realised_penalty') if r.get('realised_penalty') is not None else (r.get('penalty_amount') or 0.0))
+    tt = cm['transaction_type'].astype('string').str.upper()
+    lines = cm[tt.str.contains(PENALTY_LABEL_RE, na=False)].copy()
+    lines['_csp'] = lines['csp_id'].map(lambda v: '' if pd.isna(v) else str(v).strip().upper())
+    lines['_amt'] = pd.to_numeric(lines.get('actual_commission'), errors='coerce').abs().fillna(0.0)
+    deducted = lines.groupby('_csp')['_amt'].sum().to_dict()
+    csps = sorted(set(sheet) | set(deducted))
+    detail = []
+    for c in csps:
+        s_amt, d_amt = sheet.get(c), deducted.get(c)
+        status = 'MATCHED' if (s_amt is not None and d_amt is not None and abs(s_amt - d_amt) < 0.005) else ('NOT_DEDUCTED_BY_BC' if d_amt is None else ('NOT_IN_PENALTY_SHEET' if s_amt is None else 'AMOUNT_DIFFERENCE'))
+        detail.append({'csp_id': c, 'penalty_sheet_amount': s_amt, 'deducted_in_commission_sheet': d_amt,
+                       'difference': None if (s_amt is None or d_amt is None) else round(d_amt - s_amt, 2), 'status': status})
+    mism = [d for d in detail if d['status'] != 'MATCHED']
+    return {
+        'sheet_csp_count': len(sheet), 'deducted_csp_count': len(deducted),
+        'sheet_amount': round(sum(sheet.values()), 2), 'deducted_amount': round(sum(deducted.values()), 2),
+        'difference': round(sum(deducted.values()) - sum(sheet.values()), 2),
+        'matched_csps': len(detail) - len(mism), 'mismatched_csps': len(mism),
+        'status': 'MATCHED' if not mism else 'REVIEW', 'rows': mism[:200],
+        'source': 'BC workbook sheet "Inactive CSP Penalty" vs penalty lines in "CSP Wise Transaction Type Wise"',
+    }
+
+
 def _successful_transaction_type_source_summary():
     """Return the authoritative transaction-type summary directly from the uploaded
     Successful Transaction source. This view intentionally does not use the
@@ -681,6 +716,7 @@ def summary():
     condition_fail=int(audit_summary.get('condition_fail',0)) if audit_summary else 0
     condition_unmapped=int(audit_summary.get('unmapped',0)) if audit_summary else unresolved_tx
     penalty=_penalty_assessment(cm,tx,meta)
+    penalty['sheet_reconciliation']=_penalty_sheet_reconciliation(cm,(cmmeta.get('workbook_source_controls') or (cmmeta.get('validation') or {}).get('workbook_source_controls') or {}))
     matm_source_path=Path(__file__).resolve().parents[1]/'data'/'supplemental'/'latest_matm_incentive_counts.csv'
     matm_source=None
     if matm_source_path.exists():

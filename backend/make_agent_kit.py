@@ -25,6 +25,6 @@ addrs = [f"https://{ip}:{a.port}" for ip in lan_addresses()] or [f"https://<this
     "Certificate: eko-local.crt (make this computer trust it; do not turn the check off)\n"
     "Key: given to you separately (header  X-API-Key: <key>)\n\n"
     "Check the connection:\n  python check_agent_connection.py --url " + addrs[0] + " --key <key> --cacert eko-local.crt\n\n"
-    "Then use the guide docs\AGENT_API.md (list uploads, read rows page by page, results).\n", encoding="utf-8")
+    "Then use the guide docs\\AGENT_API.md (list uploads, read rows page by page, results).\n", encoding="utf-8")
 print("Kit written to", out)
 for x in addrs: print("  address:", x)

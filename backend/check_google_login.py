@@ -30,7 +30,7 @@ def step(name, ok, detail=""):
 
 
 issuer, cid, secret, redirect = (env.get(k, "").strip() for k in ("OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_REDIRECT_URI"))
-step("1. The four Google settings are in backend\.env", all([issuer, cid, secret, redirect]),
+step("1. The four Google settings are in backend\\.env", all([issuer, cid, secret, redirect]),
      "" if all([issuer, cid, secret, redirect]) else "missing: " + ", ".join(k for k, v in (("OIDC_ISSUER_URL", issuer), ("OIDC_CLIENT_ID", cid), ("OIDC_CLIENT_SECRET", secret), ("OIDC_REDIRECT_URI", redirect)) if not v))
 step("2. The Client ID looks like a Google one and the secret is filled", cid.endswith(".apps.googleusercontent.com") and len(secret) >= 10)
 step("3. The return address is this app's callback", redirect.endswith("/api/auth/oidc/callback"), redirect)

@@ -274,6 +274,15 @@ def _bc_workbook_source_controls(content, selected_df):
         csp_total = total(csp, 'Commission')
         pay_total = total(pay, 'TOTAL COMM')
         circle_total = total(circle, 'TOTAL COMM')
+        # CSP-wise evidence from the 'Inactive CSP Penalty' sheet, so each penalised CSP can be matched to the penalty lines in the CSP-wise sheet.
+        pen_rows = []
+        if 'CSP CODE' in penalty.columns:
+            for _, pr in penalty.iterrows():
+                code = re.sub(r'\.0$', '', str(pr.get('CSP CODE')).strip().upper()) if not pd.isna(pr.get('CSP CODE')) else ''
+                if not code or code == 'NAN':
+                    continue
+                amt = pd.to_numeric(pr.get('PENALTY AMOUNT'), errors='coerce'); real = pd.to_numeric(pr.get('REALISED PENALTY'), errors='coerce')
+                pen_rows.append({'csp_id': code, 'penalty_amount': None if pd.isna(amt) else float(amt), 'realised_penalty': None if pd.isna(real) else float(real)})
         pen_amount = total(penalty, 'PENALTY AMOUNT')
         pen_realised = total(penalty, 'REALISED PENALTY')
         tol = 0.01
@@ -284,6 +293,7 @@ def _bc_workbook_source_controls(content, selected_df):
             'circle_wise_total_commission': round(circle_total, 4),
             'inactive_penalty_amount': round(pen_amount, 4),
             'inactive_penalty_realised': round(pen_realised, 4),
+            'inactive_penalty_rows': pen_rows,
             'gross_minus_penalty': round(csp_total - pen_realised, 4),
             'payment_vs_circle_difference': round(pay_total - circle_total, 4),
             'gross_control_difference': round(csp_total - (pay_total + pen_realised), 4),

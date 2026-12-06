@@ -11,7 +11,8 @@ export const summary = {
   reconciliation_rate: 75, count_match_rate: 75, financial_match_rate: 70,
   expected_commission_comparable: 100000, verified_expected_commission: 100000, actual_comparable_commission: 98000, comparable_variance: 2000,
   bc_reported_gross_commission: 110000, bc_report_total_commission: 110000, penalty_amount: 2000,
-  penalty_assessment: { amount: 2000, rows: 2, status: "Calculated from BC source", source: "BC.xlsx", is_verified: true },
+  penalty_assessment: { amount: 2000, rows: 2, status: "Calculated from BC source", source: "BC.xlsx", is_verified: true,
+    sheet_reconciliation: { sheet_csp_count: 2, deducted_csp_count: 2, sheet_amount: 2000, deducted_amount: 2000, difference: 0, matched_csps: 2, mismatched_csps: 0, status: "MATCHED", rows: [] } },
   upload_sources: {}, product_wise_commission: [],
   bc_product_coverage: { total: 6, with_data: 1, monthly_control: 2, data_not_available: 3, data_not_available_commission: 3219440.12, products: [
     { product: "PMSBY", status: "RECONCILED", remark: "", bc_count: 5347, bc_commission: 5347, csp_count: 409 },
