@@ -39,3 +39,13 @@ def test_run_backend_bat_clears_the_workspace_before_a_new_backend_starts():
     assert "reset_initial_data.py" in bat
     # only after the "port already in use" checks (a running backend is never wiped) and before uvicorn starts
     assert bat.index("LISTENING") < bat.index("reset_initial_data.py") < bat.index("uvicorn app.main:app")
+
+
+def test_start_bat_stops_the_previous_backend_so_every_session_starts_clean():
+    bat = (ROOT / "start.bat").read_text(encoding="utf-8")
+    assert "stop_backend.ps1" in bat
+    # the old backend is stopped before the health check and before the workspace reset
+    assert bat.index("stop_backend.ps1") < bat.index("curl.exe -k -fsS --max-time 2 %API%/health") < bat.index('"%PY%" reset_initial_data.py')
+    ps = (ROOT / "tools" / "stop_backend.ps1").read_text(encoding="utf-8")
+    assert "uvicorn" in ps and "serve" in ps          # only this backend (and its supervisor) is stopped
+    assert "not stopping it" in ps                    # anything else on the port is left alone

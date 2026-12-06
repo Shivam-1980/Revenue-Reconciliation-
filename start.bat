@@ -62,6 +62,11 @@ REM ---- Check the backend BEFORE resetting any current workspace data ----
 REM Re-running start.bat while this project's backend is healthy must not delete
 REM uploads underneath the running process. Reset only when launching a new backend.
 cd /d "%ROOT%"
+REM Closing and reopening the project must start from an empty workspace. A backend left running from the last session would keep
+REM its uploads and results, so stop it first (and its serve.py supervisor); the reset below then runs for the new backend.
+REM Saved months stay in the database/history. Anything else on port 8000 is left alone.
+echo [3/6] Stopping the previous backend so this session starts with a clean workspace...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tools\stop_backend.ps1"
 echo [3/6] Checking backend service before workspace initialization...
 curl.exe -k -fsS --max-time 2 %API%/health >nul 2>&1
 if not errorlevel 1 (
