@@ -95,6 +95,18 @@ describe("dashboard", () => {
     expect(rows.find((r) => r.toUpperCase().startsWith("STDR OPEN"))).toMatch(/Data not available/);
   });
 
+  it("keeps types the bank has no line for out of the BC-product table and lists them separately", async () => {
+    await boot({ withData: true });
+    await runReconciliation();
+    const mainRows = [...document.querySelectorAll(".rr-type-table")][0].querySelectorAll("tbody tr");
+    expect([...mainRows].some((r) => r.textContent.toUpperCase().startsWith("PPF SSA TXN"))).toBe(false);
+    const block = await until(() => document.querySelector("[data-testid=source-only-types]"), "the source-only section");
+    expect(block.textContent).toMatch(/PPF SSA TXN/);
+    // the headline count is the number of rows in the main table
+    const headline = [...document.querySelectorAll(".rr-type-summary-strip > div")].find((d) => /Transaction types \/ controls/.test(d.textContent));
+    expect(Number(headline.querySelector("b").textContent.replace(/,/g, ""))).toBe(mainRows.length);
+  });
+
   it("has no Filters button on the Dashboard", async () => {
     await boot({ withData: true });
     await runReconciliation();

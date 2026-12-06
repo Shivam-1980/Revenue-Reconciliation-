@@ -807,7 +807,11 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
   const noDataProducts = (Array.isArray(productCoverage.products) ? productCoverage.products : []).filter(p => p.status === 'DATA_NOT_AVAILABLE'
     && (type === 'All Transaction Types' || type === p.product)
     && (!search || p.product.toLowerCase().includes(search.trim().toLowerCase()) || 'data not available'.includes(search.trim().toLowerCase())));
-  const typeTableCount = noDataProducts.length + visibleTypes.length + (showRuralInTypeTable ? 1 : 0) + (showDfsInTypeTable ? 1 : 0) + (showWomenInTypeTable ? 1 : 0) + (showTabInTypeTable ? 1 : 0) + (showLoanLeadInTypeTable ? Math.max(1, loanLeadBcProducts.length) : 0) + (showPrinterReimbursementInTypeTable ? 1 : 0) + (showMatmInTypeTable ? 1 : 0) + (showPenaltyInTypeTable ? 1 : 0);
+  // Types that exist only in the source file (the bank has no line for them, e.g. PPF SSA TXN) are not part of the BC-product reconciliation:
+  // they are listed separately so the table lines up with the BC report, and the bank paying nothing for them is still visible.
+  const sourceOnlyTypes = visibleTypes.filter(r => r.reportBaseTotal == null && r.reportCommissionTotal == null && Number(r.txns || 0) > 0);
+  const bcLinkedTypes = visibleTypes.filter(r => !sourceOnlyTypes.includes(r));
+  const typeTableCount = noDataProducts.length + bcLinkedTypes.length + (showRuralInTypeTable ? 1 : 0) + (showDfsInTypeTable ? 1 : 0) + (showWomenInTypeTable ? 1 : 0) + (showTabInTypeTable ? 1 : 0) + (showLoanLeadInTypeTable ? Math.max(1, loanLeadBcProducts.length) : 0) + (showPrinterReimbursementInTypeTable ? 1 : 0) + (showMatmInTypeTable ? 1 : 0) + (showPenaltyInTypeTable ? 1 : 0);
   const topCsps = [...visibleCsps].sort((a,b)=>Math.abs(Number(b.variance||0))-Math.abs(Number(a.variance||0))).slice(0,8);
   const topTypes = [...visibleTypes].sort((a,b)=>Number(b.txns||0)-Number(a.txns||0)).slice(0,8);
   const maxType = Math.max(1,...topTypes.map(x=>Number(x.txns||0)));
@@ -950,6 +954,7 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
       </div>
       <div className="rr-type-summary-strip">
         <div><span>Transaction types / controls</span><b>{fmt(typeTableCount)}</b></div>
+        {sourceOnlyTypes.length>0 && <div><span>Source types with no BC line</span><b className="warn-text">{fmt(sourceOnlyTypes.length)}</b><small>{fmt(sourceOnlyTypes.reduce((t,r)=>t+Number(r.txns||0),0))} source transactions · bank paid nothing</small></div>}
         <div><span>Count matched</span><b>{fmt(Number(summary?.count_matched_groups||0))}</b></div>
         <div><span>Count mismatches</span><b className={countMismatch>0?'warn-text':''}>{fmt(countMismatch)}</b></div>
         <div><span>Missing commission</span><b className={missingCommission>0?'warn-text':''}>{fmt(missingCommission)}</b></div>
@@ -958,7 +963,7 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
       </div>
       <div className="rr-type-table-wrap">
         <table className="rr-type-table"><thead><tr><th>Transaction Type</th><th>Success Txns</th><th>BC Count</th><th>Count Diff</th><th>Expected ₹</th><th>Actual ₹</th><th>Variance ₹</th><th>Status</th></tr></thead>
-          <tbody>{[...visibleTypes].sort((a,b)=>{const av=Math.abs(Number(a.countVariance||0)); const bv=Math.abs(Number(b.countVariance||0)); return bv-av || Number(b.txns||0)-Number(a.txns||0)}).map((r,i)=>{
+          <tbody>{[...bcLinkedTypes].sort((a,b)=>{const av=Math.abs(Number(a.countVariance||0)); const bv=Math.abs(Number(b.countVariance||0)); return bv-av || Number(b.txns||0)-Number(a.txns||0)}).map((r,i)=>{
             const cd=Number(r.countVariance||0);
             const exp=r.type==='PASSBOOK PRINTING' ? (r.expected ?? null) : (r.verifiedExpected ?? r.expected);
             const act=r.actual;
@@ -1089,6 +1094,12 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
             <td>{r.variance_actual_minus_expected==null ? 'N/A' : signed(r.variance_actual_minus_expected)}</td>
             <td><span className={`rr-type-status ${['MATCHED','NO_INCENTIVE_DUE'].includes(r.status) ? 'good' : 'warn'}`}>{String(r.status||'').replaceAll('_',' ').toLowerCase()}</span></td>
           </tr>)}</tbody>
+        </table>
+      </div>}
+      {sourceOnlyTypes.length>0 && <div className="rr-loan-lead-detail rr-type-table-wrap" data-testid="source-only-types">
+        <div className="rr-card-head"><div><span className="rr-overline">SOURCE-ONLY TYPES</span><h3>In the transaction file, not in the BC report</h3><p>The bank has no commission line for these types, so they are not counted in the BC-product reconciliation above. Check whether SBI pays commission on them.</p></div></div>
+        <table className="rr-type-table"><thead><tr><th>Transaction Type</th><th>Success Txns</th><th>Amount ₹</th><th>Status</th></tr></thead>
+          <tbody>{sourceOnlyTypes.map(r=><tr key={`source-only-${r.type}`}><td><b>{r.type}</b><small>No line in the BC report</small></td><td>{fmt(r.txns||0)}</td><td>{money2(r.amount||0)}</td><td><span className="rr-type-status warn">No BC commission<small>Rule/rate not available</small></span></td></tr>)}</tbody>
         </table>
       </div>}
       <div className="rr-card-foot"><span>Showing all comparable and non-comparable transaction types from the current reconciliation run.</span><button className="rr-btn rr-secondary small" onClick={onShowFilters}><Filter size={14}/> Filter by type (Transaction Analysis)</button></div>

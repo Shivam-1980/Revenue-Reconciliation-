@@ -32,7 +32,8 @@ const t = (type, tx, base, exp, act) => ({
   report_base: base, bc_report_base_overlap: base, bc_report_base_total: base, expected_commission: exp, verified_expected_commission: exp,
   actual_commission: act, financial_gap: exp - act, variance: exp - act, count_variance: tx - base,
 });
-export const typeRows = [t("CASH WITHDRAWAL", 500, 500, 5000, 5000), t("MONEY TRANSFER", 400, 380, 4000, 3800), t("RD OPEN", 2, 2, 20, 20), t("STDR OPEN", 0, 18, null, 810)];
+export const typeRows = [t("CASH WITHDRAWAL", 500, 500, 5000, 5000), t("MONEY TRANSFER", 400, 380, 4000, 3800), t("RD OPEN", 2, 2, 20, 20), t("STDR OPEN", 0, 18, null, 810),
+  { ...t("PPF SSA TXN", 119, 0, null, null), bc_report_base_total: null, bc_report_commission_total: null, bc_report_base_overlap: null, report_base: null, mapping_confidence: "UNMAPPED" }];
 export const exceptionRows = [{
   csp_id: "1A850001", transaction_type: "MONEY TRANSFER", reconciliation_status: "SOURCE_COUNT_DIFFERENCE", successful_transactions: 400,
   count_variance: 20, variance: 200, root_cause: "Count differs", recommended_action: "Review", severity: "Medium", investigation_status: "INVESTIGATE",
