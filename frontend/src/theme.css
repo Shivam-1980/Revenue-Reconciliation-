@@ -206,3 +206,13 @@ th{font-size:9px}
 .rr-analysis-search input{background:transparent;font-size:12px}
 :root:not([data-theme="dark"]) .rr-analysis-search input{background-color:#fff;color-scheme:light}
 :root:not([data-theme="dark"]) .rr-analysis-search input::placeholder{color:#64748b;background:transparent}
+
+/* Search boxes: the browser's autofill / saved-value preview must not paint a dark block over the text. */
+.rr-search input:-webkit-autofill,.rr-analysis-search input:-webkit-autofill,.search-box input:-webkit-autofill{-webkit-box-shadow:0 0 0 40px #fff inset!important;box-shadow:0 0 0 40px #fff inset!important;-webkit-text-fill-color:#0f172a!important;caret-color:#0f172a;transition:background-color 9999s}
+:root[data-theme="dark"] .rr-search input:-webkit-autofill,:root[data-theme="dark"] .rr-analysis-search input:-webkit-autofill,:root[data-theme="dark"] .search-box input:-webkit-autofill{-webkit-box-shadow:0 0 0 40px #14181f inset!important;box-shadow:0 0 0 40px #14181f inset!important;-webkit-text-fill-color:#c1cbda!important;caret-color:#c1cbda}
+:root:not([data-theme="dark"]) .rr-search input::selection,:root:not([data-theme="dark"]) .rr-analysis-search input::selection,:root:not([data-theme="dark"]) .search-box input::selection{background:#b9ddf8;color:#0f172a}
+
+/* Light theme is light for the browser too: with "light dark" the page's own light styling mixed with the browser's dark
+   form-control defaults (dark patches behind placeholder / select text) whenever the computer is set to dark mode. */
+:root:not([data-theme="dark"]){color-scheme:light}
+:where(:root:not([data-theme="dark"])) :where(input,textarea)::placeholder{color:#64748b;opacity:1}

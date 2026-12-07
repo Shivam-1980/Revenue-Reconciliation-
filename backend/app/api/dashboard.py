@@ -259,8 +259,38 @@ def successful_transaction_types():
     total = int(sum(int(r.get('successful_transactions') or 0) for r in rows))
     return {'source': 'Successful Transaction Sheet', 'rows': rows, 'total_successful_transactions': total, 'transaction_type_count': len(rows)}
 
+_SUMMARY_CACHE = {}
+_SKIP_DIRS = {'reconciliation_history', 'backups', 'pgdata', 'dev_outbox', '__pycache__', 'audit'}
+
+
+def _data_stamp():
+    """Cheap fingerprint of everything the dashboard reads (uploads, masters, results): file count, newest change, total size."""
+    import os
+    n = newest = size = 0
+    for root, dirs, files in os.walk(CM.parent.parent):
+        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
+        for f in files:
+            try:
+                st = os.stat(os.path.join(root, f))
+            except OSError:
+                continue
+            n += 1; size += st.st_size; newest = max(newest, st.st_mtime_ns)
+    return (n, newest, size)
+
+
 @router.get('/summary')
 def summary():
+    """The dashboard numbers. Reading every source costs several seconds, so the answer is kept until a file changes."""
+    stamp = _data_stamp()
+    hit = _SUMMARY_CACHE.get('v')
+    if hit and hit[0] == stamp:
+        return hit[1]
+    payload = _summary_uncached()
+    _SUMMARY_CACHE['v'] = (stamp, payload)
+    return payload
+
+
+def _summary_uncached():
     r=load_result()
     tx=r[r.successful_transactions>0].copy()
 

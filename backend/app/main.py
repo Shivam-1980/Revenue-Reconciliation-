@@ -414,7 +414,17 @@ def clear_current_workspace_data(request: Request):
         reset_script = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "reset_initial_data.py"))
         # run_path does not execute main when run_name is not __main__; invoke it explicitly.
         namespace = runpy.run_path(reset_script, run_name="workspace_reset_module")
-        namespace["main"]()
+        import time as _t
+        from app.api import operational
+        with operational.WORKSPACE_LOCK:                 # never delete a file while the traceability table is reading it
+            for attempt in range(6):
+                try:
+                    namespace["main"]()
+                    break
+                except PermissionError:                  # Windows: another reader still has the file open for a moment
+                    if attempt == 5: raise
+                    _t.sleep(0.5)
+            operational._TRACE_CACHE.clear()
         return {"status": "cleared", "message": "Current-period uploads and generated results cleared; permanent SBI rules preserved."}
     except Exception:
         logging.getLogger("eko.api").exception("Workspace reset failed")

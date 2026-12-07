@@ -1,5 +1,6 @@
 from pathlib import Path
 from typing import Optional
+import threading
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from app.api.reconciliation import load_result, TX, CM, RM, rec
@@ -11,6 +12,7 @@ from app.services.commission_engine import add_expected_commission
 router = APIRouter()
 
 _TRACE_CACHE = {}
+WORKSPACE_LOCK = threading.RLock()   # held while the workspace files are read for the table, and while the workspace is cleared
 _SUCCESS = {'SUCCESS', 'SUCCESSFUL', 'SUCCEEDED', 'COMPLETED'}
 _AMOUNT_BUCKETED = ('INITIAL DEPOSIT', 'CUSTOMER ENROLL FOR SSS')
 _EMPTY_GROUPS = ['csp_id', 'join_type']
@@ -114,7 +116,9 @@ def transaction_trace(
         groups = load_result()
         key = ('current', _stat_key(TX), _stat_key(CM), _stat_key(RM), _mapping_master_mtime(), len(groups),
                _stat_key(TX.parent.parent / 'reconciliation_cache.csv'), tuple(sorted(statuses)))
-        make = lambda: _build_trace(pd.read_csv(TX, low_memory=False), pd.read_csv(CM, low_memory=False), groups, statuses)
+        def make():
+            with WORKSPACE_LOCK:
+                return _build_trace(pd.read_csv(TX, low_memory=False), pd.read_csv(CM, low_memory=False), groups, statuses)
     tx = _cached_trace(key, make)
     if csp:
         tx = tx[tx['csp_id'].eq(csp.strip().upper())]

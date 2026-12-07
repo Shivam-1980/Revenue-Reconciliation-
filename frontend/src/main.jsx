@@ -842,7 +842,7 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
   return <div className="rr-dashboard">
     <div className="rr-filterbar">
       <div className="rr-filter-left">
-        <div className="rr-search"><Search size={16}/><input placeholder="Search CSP, transaction type or exception" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<button onClick={()=>setSearch('')}><X size={14}/></button>}</div>
+        <div className="rr-search"><Search size={16}/><input autoComplete="off" placeholder="Search CSP, transaction type or exception" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<button onClick={()=>setSearch('')}><X size={14}/></button>}</div>
         <span className={`rr-health ${healthTone}`}><i/> {health}</span>
       </div>
       <div className="rr-filter-right">
@@ -1134,11 +1134,11 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
 function ExecutiveKpi({icon:Icon,label,value,meta,tone='slate',warning=false}){return <div className={`exec-kpi ${tone}`}><div className="exec-kpi-top"><div className="exec-icon"><Icon size={17}/></div>{warning?<span className="kpi-warning">Needs review</span>:<ArrowUpRight size={14} className="kpi-arrow"/>}</div><div className="exec-label">{label}</div><div className="exec-value">{value}</div><div className="exec-meta">{meta}</div></div>}
 function ControlLine({icon:Icon,title,text,good=false}){return <div className="control-line"><div className={`control-icon ${good?'good':''}`}><Icon size={14}/></div><div><strong>{title}</strong><span>{text}</span></div></div>}
 
-function AnalysisSearch({search,setSearch}){return <div className="rr-analysis-search"><Search size={14}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search CSP or transaction type"/>{search&&<button className="rr-text-btn" onClick={()=>setSearch('')}><X size={13}/></button>}</div>}
+function AnalysisSearch({search,setSearch}){return <div className="rr-analysis-search"><Search size={14}/><input autoComplete="off" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search CSP or transaction type"/>{search&&<button className="rr-text-btn" onClick={()=>setSearch('')}><X size={13}/></button>}</div>}
 
 function PageToolbar({overline,title,text,children}){return <div className="rr-analysis-toolbar"><div><span className="rr-overline">{overline}</span><h2>{title}</h2><p>{text}</p></div>{children&&<div className="rr-toolbar-actions">{children}</div>}</div>}
 function MiniStats({items}){return <div className="rr-mini-grid">{items.map(([label,value,tone])=><div key={label} className={tone?`rr-mini-${tone}`:''}><span>{label}</span><b>{value}</b></div>)}</div>}
-function SearchField({value,onChange,onSubmit,placeholder,onClear}){return <div className="rr-analysis-search"><Search size={14}/><input value={value} onChange={e=>onChange(e.target.value)} onKeyDown={e=>e.key==='Enter'&&onSubmit&&onSubmit()} placeholder={placeholder}/>{value&&<button className="rr-text-btn" onClick={onClear||(()=>onChange(''))}><X size={13}/></button>}</div>}
+function SearchField({value,onChange,onSubmit,placeholder,onClear}){return <div className="rr-analysis-search"><Search size={14}/><input autoComplete="off" value={value} onChange={e=>onChange(e.target.value)} onKeyDown={e=>e.key==='Enter'&&onSubmit&&onSubmit()} placeholder={placeholder}/>{value&&<button className="rr-text-btn" onClick={onClear||(()=>onChange(''))}><X size={13}/></button>}</div>}
 function Pager({from,to,total,canPrev,canNext,onPrev,onNext}){return <div className="rr-pager"><span>Showing <b>{from}</b> to <b>{to}</b> of <b>{total}</b></span><div><button className="rr-btn rr-secondary small" disabled={!canPrev} onClick={onPrev}>Previous</button><button className="rr-btn rr-secondary small" disabled={!canNext} onClick={onNext}>Next</button></div></div>}
 function Notice({tone='info',icon:Icon=AlertTriangle,title,children}){return <div className={`rr-notice ${tone}`}><Icon size={16}/><div><strong>{title}</strong><span>{children}</span></div></div>}
 
