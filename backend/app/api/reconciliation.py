@@ -655,6 +655,44 @@ def time_view(grain:str='day', start_date:str|None=None, end_date:str|None=None,
     meta=load_metadata(); gran=(meta.get('commission') or {}).get('date_granularity') or 'date'
     return rec(time_reconciliation(tx,cm,rules,grain=grain,cache_key=key,commission_date_granularity=gran,start_date=start_date,end_date=end_date,csp_id=csp_id,transaction_type=transaction_type))
 
+_REMARKS_CACHE={}
+
+def _remarks_for(period_key):
+    """(remarks frame, summary) for the current workspace or a saved month; cached until the sources change."""
+    from app.services import variance_remarks as vr
+    saved=isinstance(period_key,str) and bool(period_key) and period_key!='current'
+    if saved:
+        from app.services import period_view
+        try:
+            res=period_view.result_frame(period_key); tx=period_view.source_frame(period_key,'transactions',as_text=False,cleaned=True)
+            key=('saved',period_key,period_view.version(period_key))
+        except period_view.PeriodNotFound:
+            raise HTTPException(404,'No saved month exists for this period.')
+        except ValueError as exc:
+            raise HTTPException(409,str(exc))
+        if res is None: raise HTTPException(404,'This saved month has no stored reconciliation result.')
+    else:
+        _require_sources(); res=load_result(); tx=None
+        st=TX.stat(); key=('current',st.st_mtime_ns,st.st_size,len(res))
+    hit=_REMARKS_CACHE.get('v')
+    if hit and hit[0]==key: return hit[1],hit[2]
+    if tx is None: tx=pd.read_csv(TX,low_memory=False)
+    out=vr.build_remarks(res,tx); summ=vr.summarize(out)
+    _REMARKS_CACHE['v']=(key,out,summ)
+    return out,summ
+
+@router.get('/variance-remarks')
+def variance_remarks(reason:str|None=None, search:str|None=None, offset:int=0, limit:int=100, period_key:str|None=Query(None)):
+    """Why each CSP x type differs from the bank's commission report (probable reasons derived from the data; not SBI rules)."""
+    out,summ=_remarks_for(period_key)
+    if reason: out=out[out['reason_code'].eq(reason)]
+    if search:
+        q=search.strip().upper()
+        out=out[out['csp_id'].astype(str).str.upper().str.contains(q,regex=False)|out['transaction_type'].astype(str).str.upper().str.contains(q,regex=False)]
+    total=len(out); offset=max(0,offset); limit=max(1,min(limit,500))
+    return {'summary':summ,'total':total,'offset':offset,'limit':limit,'rows':rec(out.iloc[offset:offset+limit]),
+            'note':'Probable reasons derived from patterns in the transaction file. They are not published SBI rules; the paid-transaction reference list from the bank is needed to confirm the unexplained part.'}
+
 @router.get('/transactions')
 def transactions(limit:int=500):
     meta=load_metadata();
@@ -762,6 +800,10 @@ def export(format:str=Query('xlsx',pattern='^(xlsx|csv)$')):
         build_exceptions(r).to_excel(w,index=False,sheet_name='Exceptions')
         from app.services.exception_actions import exception_action_list
         exception_action_list(r).to_excel(w,index=False,sheet_name='Bank_Followup')
+        try:
+            _rem,_=_remarks_for(None); _rem.to_excel(w,index=False,sheet_name='Variance_Remarks')
+        except Exception:
+            logger.exception('Variance remarks sheet skipped')
         if RM.exists(): pd.read_csv(RM).to_excel(w,index=False,sheet_name='Rate_Master_Used')
         # Period analysis is date-driven. If the BC source has no date field, actual
         # commission is intentionally shown as unavailable by day; no artificial daily allocation is made.

@@ -161,6 +161,16 @@ describe("dashboard", () => {
     expect(text()).not.toMatch(/Upload and validate|unavailable/i);
   });
 
+  it("the Exception Center explains each variance with a remark and says it is not an SBI rule", async () => {
+    const calls = await boot({ withData: true });
+    await runReconciliation();
+    await navTo("Exception Center");
+    await until(() => /Why commission differs/.test(document.body.textContent), "the variance remarks panel");
+    await until(() => /probable repeats/.test(document.body.textContent), "a remark row");
+    expect(text()).toMatch(/not published SBI rules/);
+    expect(calls.queries.some((q) => /variance-remarks\?/.test(q))).toBe(true);
+  });
+
   it("every sidebar page renders without the error screen", async () => {
     await boot({ withData: true });
     await runReconciliation();

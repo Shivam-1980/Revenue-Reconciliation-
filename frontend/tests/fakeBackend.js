@@ -70,6 +70,7 @@ export function installFakeBackend({ withData = true, upload = "ok", history = f
     if (path === "/api/reconciliation/exceptions") return ok(exceptionRows);
     if (path === "/api/reconciliation/status") return ok({ ready_to_run: withData, sources_ready: withData, reconciliation_cached: withData && ran, transactions: !!withData, commission: !!withData });
     if (path.startsWith("/api/audit/")) return ok({ detail: "No completed reconciliation run is recorded yet." }, 404);
+    if (path === "/api/reconciliation/variance-remarks") return ok({ summary: { groups: 1, by_reason: [{ reason_code: "BC_LOWER_PARTLY_EXPLAINED", groups: 1, count_gap: 10, gap_amount: 90, explained_amount: 40 }] }, total: 1, rows: [{ csp_id: "1A850001", transaction_type: "MONEY TRANSFER", count_gap: 10, repeat_txns: 4, unexplained_txns: 6, gap_amount: 90, remark: "BC paid 10 fewer MONEY TRANSFER transactions. 4 are probable repeats." }], note: "Probable reasons derived from patterns in the transaction file. They are not published SBI rules." });
     if (path === "/api/operational/transactions") return ok({ rows: [], total: 0 });
     if (path === "/api/reconciliation/time") return ok([]);
     if (path === "/api/processing/mapping") return ok([]);
