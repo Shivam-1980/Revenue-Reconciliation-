@@ -57,6 +57,24 @@ def _looks_like_header_row(row, columns):
     nonempty = sum(_header_token(c) != '' for c in columns)
     return nonempty > 0 and matches == nonempty
 
+def _strip_header_row(df):
+    if len(df) > 0 and _looks_like_header_row(df.iloc[0].tolist(), list(df.columns)):
+        df = df.iloc[1:].reset_index(drop=True)
+        df.attrs['row_offset'] = 1
+    return df
+
+
+def _load_period(kind: str, period_key: str):
+    """A saved month's uploaded rows, read from its database archive (no restore, workspace untouched)."""
+    from app.services import period_view
+    try:
+        return period_view.source_frame(period_key, kind, clean=_strip_header_row), period_view.period_meta(period_key, kind)
+    except period_view.PeriodNotFound:
+        raise HTTPException(404, f'The saved month {period_key} has no stored {kind} file.')
+    except ValueError as exc:
+        raise HTTPException(500, str(exc))
+
+
 def _load(kind: str):
     path = FILES[kind] if FILES[kind].exists() else FALLBACK[kind]
     if not path.exists():
@@ -115,6 +133,7 @@ def source_data(
     limit: int = Query(100, ge=1, le=500),
     search: Optional[str] = Query(None),
     sheet_name: Optional[str] = Query(None),
+    period_key: Optional[str] = Query(None),
 ):
     if kind == 'expected_commission_rule':
         df, chosen, available_sheets, header_row = _load_expected_rule_sheet(sheet_name)
@@ -142,11 +161,14 @@ def source_data(
                 'validation':meta.get('validation') or {},'raw_source_available':EXPECTED_RULE.exists()}
     if kind not in FILES:
         raise HTTPException(404, 'Supported source types: transactions, commission, expected_commission_rule')
-    df = _load(kind)
+    if isinstance(period_key, str) and period_key and period_key != 'current':
+        df, meta = _load_period(kind, period_key)
+    else:
+        df = _load(kind)
+        meta = load_metadata().get(kind) or {}
     # The source-data page must count the rows actually present in the parsed
     # source snapshot after removing any duplicated header row.  Metadata can be
     # stale or originate from an older parser, so it is never authoritative here.
-    meta = load_metadata().get(kind) or {}
     total = len(df)
     if search and search.strip():
         term = search.strip().lower()

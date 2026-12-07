@@ -13,7 +13,7 @@ PATH=BASE_DIR/'data'/'transactions'/'processing_snapshot.json'
 CM_PATH=BASE_DIR/'data'/'commissions'/'latest_commission.csv'
 RM_PATH=BASE_DIR/'data'/'rate_master'/'latest_rate_master.csv'
 
-def build_snapshot(df, source_meta=None):
+def build_snapshot(df, source_meta=None, commission_df=None):
     total=len(df)
     status=on_unique(df.get('status',pd.Series('',index=df.index)).astype('string').fillna(''), lambda x: x.str.strip().str.upper())
     success_mask=status.isin(SUCCESS_STATUSES)
@@ -33,7 +33,8 @@ def build_snapshot(df, source_meta=None):
     amt=pd.to_numeric(s.get('amount'),errors='coerce')
     # Deterministic exact mapping against the current uploaded commercial/report vocabularies.
     refs=[]
-    if CM_PATH.exists():
+    if commission_df is not None: refs.append(commission_df)
+    elif CM_PATH.exists():
         try: refs.append(pd.read_csv(CM_PATH,low_memory=False))
         except Exception: pass
     if RM_PATH.exists():

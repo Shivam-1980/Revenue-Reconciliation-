@@ -7,7 +7,7 @@ const ok = (body, status = 200) => ({
 export const summary = {
   successful_transactions: 1200, total_successful_transactions: 1200, transaction_amount: 5000000,
   matched_groups: 60, count_matched_groups: 60, count_mismatch_groups: 20, count_control_groups: 80, reconciliation_groups_compared: 100,
-  missing_commission_groups: 3, rate_master_missing_groups: 2, unmapped_groups: 1, bc_only_transaction_groups: 0, shortfall_groups: 5, excess_groups: 2,
+  missing_commission_groups: 3, missing_commission_claim_amount: 528.25, missing_commission_claim_transactions: 67, count_bc_lower_groups: 15, count_bc_lower_transactions: 120, count_bc_higher_groups: 5, count_bc_higher_transactions: 9, rate_master_missing_groups: 2, unmapped_groups: 1, bc_only_transaction_groups: 0, shortfall_groups: 5, excess_groups: 2,
   reconciliation_rate: 75, count_match_rate: 75, financial_match_rate: 70,
   expected_commission_comparable: 100000, verified_expected_commission: 100000, actual_comparable_commission: 98000, comparable_variance: 2000,
   bc_reported_gross_commission: 110000, bc_report_total_commission: 110000, penalty_amount: 2000,
@@ -40,13 +40,15 @@ export const exceptionRows = [{
   count_variance: 20, variance: 200, root_cause: "Count differs", recommended_action: "Review", severity: "Medium", investigation_status: "INVESTIGATE",
 }];
 
-export function installFakeBackend({ withData = true, upload = "ok" } = {}) {
+export function installFakeBackend({ withData = true, upload = "ok", history = false } = {}) {
   const calls = [];
+  calls.queries = [];
   let ran = false;
   window.fetch = globalThis.fetch = async (url, opts = {}) => {
     const path = String(url).replace(/^https?:\/\/[^/]+/, "").split("?")[0];
     const method = (opts.method || "GET").toUpperCase();
     calls.push(`${method} ${path}`);
+    calls.queries.push(String(url).replace(/^https?:\/\/[^/]+/, ""));
     if (method === "POST" && path.startsWith("/api/upload/")) {
       if (upload === "down") throw new TypeError("Failed to fetch");
       return ok({ file_type: "matm_incentive", saved: true, validation: { valid: true, rows: 5 } });
@@ -55,9 +57,12 @@ export function installFakeBackend({ withData = true, upload = "ok" } = {}) {
     if (path === "/api/auth/users") return ok({ items: [{ id: "u2", email: "forgot@example.invalid", role: "operator", active: true }] });
     if (method === "POST" && path === "/api/auth/users/u2/reset-password") return ok({ id: "u2", email: "forgot@example.invalid", sessions_revoked: true, temporary_password: "Temp-Pass-ABC123xyz" });
     if (path === "/api/workspace/clear-current-data") return ok({ status: "cleared" });
-    if (path === "/api/reconciliation/history") return ok({ periods: [], count: 0 });
+    if (path === "/api/reconciliation/history") return ok(history ? { periods: [{ period_key: "2026-08", period_label: "August 2026", saved_at: "2026-09-01", restorable: true }], count: 1 } : { periods: [], count: 0 });
+    if (path === "/api/reconciliation/history/2026-08") return ok({ period_label: "August 2026", saved_at: "2026-09-01", summary: { upload_sources: {} }, csp: [], csp_type: [], transaction_types: [], exceptions: [], supplemental: {} });
+    if (path.startsWith("/api/source-data/")) return ok({ kind: "transactions", filename: "Success Aug.xlsx", sheet_name: "Sheet1", period_start: "2026-08-01", period_end: "2026-08-31", total_rows: 1, filtered_rows: 1, columns: ["CSP Code"], rows: [{ __row_number: 2, "CSP Code": "1A850001" }] });
     if (path === "/api/reconciliation/run") { ran = true; return ok({ run_id: "run-1", month_saved: { saved: true, sources_saved_to_database: true } }); }
     if (path === "/api/version") return ok({ version: "test" });
+    if (path === "/api/reconciliation/time" && /period_key=/.test(String(url))) return ok([]);   // a saved month is served from its own stored upload
     if (!withData && path.startsWith("/api/reconciliation")) return ok({ detail: "Upload both source files first." }, 400);
     if (path === "/api/dashboard/summary") return withData ? ok(summary) : ok({ detail: "Upload both source files first." }, 400);
     if (path === "/api/reconciliation/csp") return ok(cspRows);

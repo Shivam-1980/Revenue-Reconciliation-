@@ -137,6 +137,30 @@ describe("dashboard", () => {
     expect(panel.querySelectorAll("select").length).toBe(selects);
   });
 
+  it("Exception Breakdown tells what to claim from the bank for count mismatch and missing commission", async () => {
+    await boot({ withData: true });
+    await runReconciliation();
+    await until(() => /Exception Breakdown|Why groups are not reconciled/i.test(text()), "the exception breakdown");
+    const t = text();
+    expect(t).toMatch(/15 groups: BC count lower, 120 txns to claim from bank/);
+    expect(t).toMatch(/5 groups: BC count higher, 9 txns to verify on our side/);
+    expect(t).toMatch(/Bank paid nothing · claim .*528\.25 for 67 txns/);
+  });
+
+  it("a saved month shows its own uploaded data on Successful Transactions, BC Commission Data, Data Processing, Traceability and Period Analysis", async () => {
+    const calls = await boot({ withData: false, history: true });
+    const select = await until(() => document.querySelector(".history-selector-label select"), "the reconciled-month selector");
+    await until(() => select.querySelectorAll("option").length > 1, "the saved month in the list");
+    select.value = "2026-08";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await until(() => /Viewing saved reconciliation/.test(document.body.textContent), "the saved month to open");
+    for (const [page, pattern] of [["Successful Transactions", /source-data\/transactions\?.*period_key=2026-08/], ["BC Commission Data", /source-data\/commission\?.*period_key=2026-08/], ["Data Processing", /processing\/summary\?period_key=2026-08/], ["Transaction Traceability", /operational\/transactions\?.*period_key=2026-08/], ["Period Analysis", /reconciliation\/time\?.*period_key=2026-08/]]) {
+      await navTo(page);
+      await until(() => calls.queries.some((q) => pattern.test(q)), `${page} to ask for the saved month`);
+    }
+    expect(text()).not.toMatch(/Upload and validate|unavailable/i);
+  });
+
   it("every sidebar page renders without the error screen", async () => {
     await boot({ withData: true });
     await runReconciliation();

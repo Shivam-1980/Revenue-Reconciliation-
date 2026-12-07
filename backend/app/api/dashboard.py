@@ -7,6 +7,7 @@ from app.services.monthly_expected import calculate_monthly_components
 from app.services.rural_commission import load_rural_master, load_txn_mapping, reconcile_rural_commission, RURAL_MASTER_PATH
 from app.services.number_parser import parse_date_series
 from app.services.fast_text import on_unique, stripped_upper
+from app.services.exception_actions import exception_action_summary
 from app.services.transaction_processor import get_successful_transactions
 from app.services.control_kpi import controlled_reconciliation_kpi,all_source_control_kpi,safe_dfs_headline_controls,rural_control_group_count,all_source_kpi_status,resolved_dfs_headline_controls
 import math
@@ -957,6 +958,7 @@ def summary():
       'excess_groups':gap('Excess'),
       
       'missing_commission_groups':missing_commission_groups,
+      **exception_action_summary(r),
       'rate_master_missing_groups':rate_missing,
       'pending_mapping_groups':pending_mapping_groups,
       'bc_only_transaction_groups':bc_only_transaction_groups,

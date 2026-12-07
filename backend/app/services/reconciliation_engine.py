@@ -1,6 +1,7 @@
 import pandas as pd
 import numpy as np
 import re
+import time
 import warnings
 from functools import lru_cache
 from pathlib import Path
@@ -214,6 +215,17 @@ NON_TRANSACTIONAL_BC_TYPES={
     "5 STAR INCENTIVE", "RURAL CSP COMMISSION", "AVERAGE BALANCE MAINTENANCE COMMISSION",
 }
 
+_MTIME_MEMO=[0.0,0]
+def _mapping_master_mtime():
+    """Version stamp of the mapping master. Row-level callers hit this once per transaction (hundreds of
+    thousands of times), so the file is stat-ed at most once a second; an edit is still picked up within 1s."""
+    now=time.monotonic()
+    if now-_MTIME_MEMO[0]>1.0 or not _MTIME_MEMO[0]:
+        try: _MTIME_MEMO[1]=MAPPING_MASTER_PATH.stat().st_mtime_ns
+        except Exception: _MTIME_MEMO[1]=0
+        _MTIME_MEMO[0]=now
+    return _MTIME_MEMO[1]
+
 @lru_cache(maxsize=4)
 def _load_transaction_mapping_master_cached(mtime_ns):
     """Cached mapping master; cache key changes automatically when the CSV changes."""
@@ -232,8 +244,7 @@ def _load_transaction_mapping_master_cached(mtime_ns):
 
 def load_transaction_mapping_master():
     """Load the editable transaction mapping master once per file version."""
-    try: mtime=MAPPING_MASTER_PATH.stat().st_mtime_ns if MAPPING_MASTER_PATH.exists() else 0
-    except Exception: mtime=0
+    mtime=_mapping_master_mtime()
     return _load_transaction_mapping_master_cached(mtime)
 
 @lru_cache(maxsize=4)
@@ -262,16 +273,14 @@ def _load_explicit_mapping_status_cached(mtime_ns):
     return out
 
 def _get_explicit_mapping_status(source_transaction_type):
-    try: mtime=MAPPING_MASTER_PATH.stat().st_mtime_ns if MAPPING_MASTER_PATH.exists() else 0
-    except Exception: mtime=0
+    mtime=_mapping_master_mtime()
     return _load_explicit_mapping_status_cached(mtime).get(norm(source_transaction_type))
 
 def get_mapping_confidence(source_transaction_type):
     """Return the source mapping confidence from the controlled mapping master."""
     t=norm(source_transaction_type)
     if not t: return "UNMAPPED"
-    try: mtime=MAPPING_MASTER_PATH.stat().st_mtime_ns if MAPPING_MASTER_PATH.exists() else 0
-    except Exception: mtime=0
+    mtime=_mapping_master_mtime()
     meta=_load_mapping_confidence_cached(mtime)
     if t in meta: return meta[t]
     if t in TYPE_MAPPING: return "EXACT"

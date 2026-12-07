@@ -3,7 +3,7 @@ from io import BytesIO
 import pandas as pd
 from fastapi import APIRouter,HTTPException,Query,Request
 from fastapi.responses import StreamingResponse
-from app.services.reconciliation_engine import reconcile_transactions,aggregate_by_csp,aggregate_by_transaction_type,aggregate_by_csp_and_type,aggregate_social_security_reconciliation,reconcile_social_security_direct,build_condition_audit,TYPE_MAPPING,norm,map_transaction,load_passbook_printing_counts,load_social_security_counts,_single_calendar_month_from_transactions,_transaction_months_from_transactions,_period_month
+from app.services.reconciliation_engine import resolve_transaction_types_series,reconcile_transactions,aggregate_by_csp,aggregate_by_transaction_type,aggregate_by_csp_and_type,aggregate_social_security_reconciliation,reconcile_social_security_direct,build_condition_audit,TYPE_MAPPING,norm,map_transaction,load_passbook_printing_counts,load_social_security_counts,_single_calendar_month_from_transactions,_transaction_months_from_transactions,_period_month
 from app.services.commission_engine import add_expected_commission
 from app.services.transaction_processor import get_successful_transactions, load_successful_transactions
 from app.services.exception_engine import build_exceptions
@@ -343,6 +343,19 @@ def rec(df):
     clean=clean.astype(object).where(pd.notnull(clean),None)
     return clean.to_dict(orient='records')
 
+def _warm_trace_cache():
+    """Build the Transaction Traceability table in the background so its first open is instant."""
+    import os, threading
+    if os.environ.get('PYTEST_CURRENT_TEST') or os.environ.get('EKO_WARM_TRACE') == '0':
+        return
+    def work():
+        try:
+            from app.api import operational
+            operational.transaction_trace(search='', csp='', transaction_type='', status='', offset=0, limit=1, period_key=None)
+        except Exception:
+            logger.debug('Traceability warm-up skipped', exc_info=True)
+    threading.Thread(target=work, name='trace-warmup', daemon=True).start()
+
 @router.post('/run')
 def run(request: Request = None):
     # Reuse the deterministic result when every source hash and the engine version
@@ -375,6 +388,7 @@ def run(request: Request = None):
     except Exception as exc:
         logger.exception('Automatic month archive failed')
         month = {'saved': False, 'error': 'Automatic month save failed; see server log.'}
+    _warm_trace_cache()
     return {'message':'Reconciliation completed','cached_result': cache_hit,'run_id':record['run_id'],'month_saved':month,'total_successful_transactions':source_success_count,
             **population_counts, 'rate_master_configured':RM.exists(),'exception_groups':record['exception_groups'],
             'expected_commission':record['expected_commission'],'actual_commission':record['actual_commission'],'variance':record['variance']}
@@ -618,8 +632,22 @@ def condition_audit_summary():
     return json.loads(AUDIT_SUMMARY.read_text())
 
 @router.get('/time')
-def time_view(grain:str='day', start_date:str|None=None, end_date:str|None=None, csp_id:str|None=None, transaction_type:str|None=None):
+def time_view(grain:str='day', start_date:str|None=None, end_date:str|None=None, csp_id:str|None=None, transaction_type:str|None=None, period_key:str|None=Query(None)):
     if grain not in {'day','month'}: raise HTTPException(400,'grain must be day or month')
+    if isinstance(period_key,str) and period_key and period_key!='current':
+        # A saved month: computed from its stored upload, never from (or into) the current workspace.
+        from app.services import period_view
+        import hashlib, json
+        if not RM.exists(): raise HTTPException(400,'Upload and validate the approved rate/slab master first.')
+        try:
+            tx=period_view.source_frame(period_key,'transactions',as_text=False,cleaned=True); cm=period_view.source_frame(period_key,'commission',as_text=False,cleaned=True)
+            gran=period_view.period_meta(period_key,'commission').get('date_granularity') or 'date'
+            key=hashlib.sha256(json.dumps({'period':period_key,'v':period_view.version(period_key),'rm':RM.stat().st_mtime_ns,'grain':grain,'s':start_date,'e':end_date,'c':csp_id,'t':transaction_type},sort_keys=True).encode()).hexdigest()[:20]
+        except period_view.PeriodNotFound:
+            raise HTTPException(404,'No saved upload exists for this month.')
+        except ValueError as exc:
+            raise HTTPException(409,str(exc))
+        return rec(time_reconciliation(tx,cm,pd.read_csv(RM,low_memory=False),grain=grain,cache_key=key,commission_date_granularity=gran,start_date=start_date,end_date=end_date,csp_id=csp_id,transaction_type=transaction_type))
     _require_sources()
     if not RM.exists(): raise HTTPException(400,'Upload and validate the approved rate/slab master first.')
     tx=pd.read_csv(TX,low_memory=False); cm=pd.read_csv(CM,low_memory=False); rules=pd.read_csv(RM,low_memory=False)
@@ -633,7 +661,7 @@ def transactions(limit:int=500):
     if not TX.exists() or not CM.exists(): raise HTTPException(400,'Upload both transaction and commission files first.')
     if not meta.get('transactions') or not meta.get('commission') or meta['transactions'].get('batch_id') != meta['commission'].get('batch_id'):
         raise HTTPException(400,'Transaction and commission files are from different upload batches.')
-    tx=load_successful_transactions(TX); tx['csp_id']=tx['csp_id'].map(norm); tx['transaction_type']=tx['transaction_type'].map(norm); mapped=tx.apply(lambda x: map_transaction(x.get('transaction_type'), x.get('amount')), axis=1); tx['join_type']=[x[0] for x in mapped]; tx['rule_type']=[x[1] for x in mapped]
+    tx=load_successful_transactions(TX); tx['csp_id']=tx['csp_id'].map(norm); tx['transaction_type']=tx['transaction_type'].map(norm); tx['join_type']=resolve_transaction_types_series(tx['transaction_type'],tx['amount'],pd.Series(pd.NaT,index=tx.index),None); tx['rule_type']=tx['join_type']
     if RM.exists():
         rules=pd.read_csv(RM,low_memory=False); mapped=tx[tx['join_type'].notna()].copy(); mapped['rule_type']=mapped['join_type']; mapped.loc[mapped['transaction_type'].eq('INITIAL DEPOSIT'),'rule_type']='ACCOUNT OPPENING (PMJDY)'; mapped,_=add_expected_commission(mapped,rules);
         for c in ['expected_commission','commission_rule_id','rate_status','condition_failure','required_evidence_missing']:
@@ -732,6 +760,8 @@ def export(format:str=Query('xlsx',pattern='^(xlsx|csv)$')):
             pass
         aggregate_by_csp_and_type(r).to_excel(w,index=False,sheet_name='CSP_Type')
         build_exceptions(r).to_excel(w,index=False,sheet_name='Exceptions')
+        from app.services.exception_actions import exception_action_list
+        exception_action_list(r).to_excel(w,index=False,sheet_name='Bank_Followup')
         if RM.exists(): pd.read_csv(RM).to_excel(w,index=False,sheet_name='Rate_Master_Used')
         # Period analysis is date-driven. If the BC source has no date field, actual
         # commission is intentionally shown as unavailable by day; no artificial daily allocation is made.

@@ -236,8 +236,8 @@ All mismatches with easy filters (reason, status, severity, product).
 **Requirements:** Windows 11 · Python 3.10+ · Node.js 18+
 
 ```bash
-git clone https://github.com/Shivam-1980/Revenue-Reconciliation-.git
-cd Revenue-Reconciliation-
+git clone <repository-url>
+cd <repository-folder>
 start.bat
 ```
 
@@ -377,7 +377,7 @@ python -m pytest -q
 
 ### 👨‍💻 Author
 
-**Shivam Solanki**
+**EKO Revenue Reconciliation team**
 
 *Making commission checking fast, accurate and auditable.*
 

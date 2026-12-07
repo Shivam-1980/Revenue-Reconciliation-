@@ -12,21 +12,32 @@ TX = BASE_DIR / 'data' / 'transactions' / 'latest_transactions.csv'
 CM = BASE_DIR / 'data' / 'commissions' / 'latest_commission.csv'
 RM = BASE_DIR / 'data' / 'rate_master' / 'latest_rate_master.csv'
 
+def _period_snapshot(period_key):
+    from app.services import period_view
+    try: return period_view.processing_snapshot(period_key)
+    except period_view.PeriodNotFound: raise HTTPException(404, f'No saved month {period_key} with a transaction file.')
+    except ValueError as exc: raise HTTPException(500, str(exc))
+
 @router.get('/summary')
-def processing_summary():
+def processing_summary(period_key: str|None = Query(None)):
+    if isinstance(period_key,str) and period_key and period_key!='current': return _period_snapshot(period_key)
     snap=load_snapshot()
     if snap is None:
         raise HTTPException(400, 'Upload and validate the transaction file first.')
     return snap
 
 @router.get('/mapping')
-def processing_mapping():
-    snap=load_snapshot()
+def processing_mapping(period_key: str|None = Query(None)):
+    historical=isinstance(period_key,str) and bool(period_key) and period_key!='current'
+    snap=_period_snapshot(period_key) if historical else load_snapshot()
     if snap is None:
         raise HTTPException(400, 'Upload and validate the transaction file first.')
     # Mapping counts are stored as a compact breakdown; no 300k-row CSV reread.
     refs=[]
-    for p in (CM,RM):
+    if historical:
+        from app.services import period_view
+        refs.append(period_view.source_frame(period_key,'commission',as_text=False))
+    for p in ((RM,) if historical else (CM,RM)):
         if p.exists():
             try: refs.append(pd.read_csv(p,low_memory=False))
             except Exception: pass

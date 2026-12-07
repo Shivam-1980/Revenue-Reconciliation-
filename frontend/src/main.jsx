@@ -100,6 +100,7 @@ function App() {
     try {
       const q = new URLSearchParams({offset:String(offset), limit:"100"});
       if (traceSearch) q.set("search", traceSearch);
+      if (viewingHistory && selectedHistory !== "current") q.set("period_key", selectedHistory);
       const r = await fetch(`${API_BASE}/api/operational/transactions?${q.toString()}`);
       const d = await r.json();
       if (!r.ok) throw new Error(d.detail || "Transaction trace unavailable");
@@ -417,7 +418,7 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
       await loadSourceStatus(false);
     } catch (e) { setDataError(friendlyApiError(e, "clear the workspace")); }
   };
-  useEffect(() => { if (active === "Audit & Reports") loadAudit(); if (active === "Transaction Traceability") loadTrace(0); }, [active]);
+  useEffect(() => { if (active === "Audit & Reports") loadAudit(); if (active === "Transaction Traceability") loadTrace(0); }, [active, viewingHistory, selectedHistory]);
   useEffect(() => {
     if (active !== "Period Analysis") return;
     (async()=>{
@@ -428,19 +429,22 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
         if(periodEnd) q.set("end_date",periodEnd);
         if(periodCsp) q.set("csp_id",periodCsp);
         if(periodType) q.set("transaction_type",periodType);
+        if(viewingHistory && selectedHistory!=="current") q.set("period_key",selectedHistory);
         const r=await fetch(`${API_BASE}/api/reconciliation/time?${q.toString()}`);
         const d=await r.json();
         if(!r.ok) throw new Error(d.detail||"Period analysis unavailable");
         setPeriodData(d);
       } catch(e){ setPeriodData([]); setPeriodError(e.message||"Period analysis unavailable"); }
     })();
-  }, [active, periodGrain, periodStart, periodEnd, periodCsp, periodType]);
+  }, [active, periodGrain, periodStart, periodEnd, periodCsp, periodType, viewingHistory, selectedHistory]);
 
   useEffect(() => {
+    // The default date range belongs to the current upload; a saved month uses its own dates, so start empty.
+    if(viewingHistory) { setPeriodStart(""); setPeriodEnd(""); return; }
     const t=uploadSources?.transactions;
     if(t?.period_start && !periodStart) setPeriodStart(t.period_start);
     if(t?.period_end && !periodEnd) setPeriodEnd(t.period_end);
-  }, [uploadSources]);
+  }, [uploadSources, viewingHistory, selectedHistory]);
 
   const filteredCsp = useMemo(() => cspData.filter(r =>
     (csp === "All CSPs" || r.csp === csp) && (search === "" || `${r.csp} ${r.name}`.toLowerCase().includes(search.toLowerCase()))
@@ -481,6 +485,7 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
         if (periodEnd) q.set("end_date",periodEnd);
         if (periodCsp) q.set("csp_id",periodCsp);
         if (periodType) q.set("transaction_type",periodType);
+        if (viewingHistory && selectedHistory !== "current") q.set("period_key", selectedHistory);
         const r = await fetch(`${API_BASE}/api/reconciliation/time?${q.toString()}`, {cache:"no-store"});
         const d = await r.json();
         if (!r.ok) throw new Error(d.detail || "Period analysis refresh failed.");
@@ -623,7 +628,7 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
         {viewingHistory && <div className="history-view-banner"><div><strong>Viewing saved reconciliation: {summary?.historical_period_label || selectedHistory}</strong><span>{summary?.historical_note ? summary.historical_note + " To restore full CSP-wise, transaction-type and exception details, upload that month's original source files in the current workspace and rerun reconciliation; the new full snapshot will replace this summary-only entry. · " : "Full read-only historical snapshot · "}saved {summary?.historical_saved_at ? new Date(summary.historical_saved_at).toLocaleString() : "previously"}. Current uploads and current-period calculations are unchanged.</span></div><button className="enterprise-btn secondary" onClick={()=>void showHistoricalPeriod("current")}>Return to current workspace</button></div>}
         <div className={`enterprise-filter ${showFilters && FILTER_PAGES.includes(active)?'open':''}`} style={{gridTemplateColumns:`repeat(${pageFields.length+2}, minmax(0,1fr))`}}><div><label>Period</label><div className="filter-static">{periodLabel}</div></div>{pageFields.includes('csp') && <div><label>CSP</label><select value={csp} onChange={e=>setCsp(e.target.value)}><option>All CSPs</option>{cspOptions.map(x=><option key={x}>{x}</option>)}</select></div>}{pageFields.includes('type') && <div><label>Transaction Type</label><select value={type} onChange={e=>setType(e.target.value)}><option>All Transaction Types</option>{typeOptions.map(x=><option key={x}>{x}</option>)}</select></div>}{pageFields.includes('status') && <div><label>Status</label><select value={status} onChange={e=>setStatus(e.target.value)}><option>All Status</option><option>Open</option><option>Investigating</option><option>Resolved</option></select></div>}<div className="filter-reset-cell"><label>&nbsp;</label><button type="button" className="enterprise-btn secondary" disabled={activeFilterCount===0} onClick={resetFilters}>Reset filters</button></div></div>
         {FILTER_PAGES.includes(active) && activeFilterCount>0 && <div className="history-view-banner" role="status"><div><strong>Filter laga hai: {[pageFields.includes('csp')&&csp!=="All CSPs"&&`CSP ${csp}`, pageFields.includes('type')&&type!=="All Transaction Types"&&`Type ${type}`, pageFields.includes('status')&&status!=="All Status"&&`Status ${status}`].filter(Boolean).join(' · ')}</strong><span>Dikh rahe hain: {active==='CSP Analysis' ? `${filteredCsp.length} / ${cspData.length} CSP` : active==='Transaction Analysis' ? `${typeData.filter(r=>type==="All Transaction Types"||r.type===type).length} / ${typeData.length} transaction types` : `${filteredExceptions.length} / ${exceptions.length} exceptions`}.</span></div><button className="enterprise-btn secondary" onClick={resetFilters}>Reset filters</button></div>}
-        {active === 'Data Upload' ? <UploadWorkspace onUploaded={()=>{setViewingHistory(false);setSelectedHistory("current");autoRunStarted.current=false; setSummary(null); setCspData([]); setTypeData([]); setSocialSecurity(null); setPassbookCommission(null); setRuralCommission(null); setSourceTypeData([]); setSourceTypeTotal(0); setExceptions([]); setDataError('Waiting for current upload reconciliation...'); void loadSourceStatus(false)}} sourceStatus={sourceStatus} onRunRequested={()=>runReconciliation(false)} /> : active === 'Successful Transactions' ? <SourceDataView kind="transactions" title="Successful Transaction Sheet" subtitle="Complete row-level data fetched directly from the currently uploaded Successful Transaction source." icon={Database}/> : active === 'BC Commission Data' ? <SourceDataView kind="commission" title="BC Commission Sheet" subtitle="Complete row-level data fetched directly from the currently uploaded BC / Commission source." icon={CircleDollarSign}/> : active === 'SBI Expected Commission Rule' ? <SourceDataView kind="expected_commission_rule" title="SBI Expected Commission Rule" subtitle="Permanent SBI commission master. Use the workbook-sheet selector to view both Consolidated Commission Master and Slabs & Incentive Matrices, including DFS targets, monthly incentives, and average-balance matrix." icon={FileText}/> : active === 'Data Processing' ? <ProcessingView/> : active === 'Period Analysis' ? <PeriodAnalysisView grain={periodGrain} setGrain={setPeriodGrain} data={periodData} error={periodError} start={periodStart} setStart={setPeriodStart} end={periodEnd} setEnd={setPeriodEnd} csp={periodCsp} setCsp={setPeriodCsp} type={periodType} setType={setPeriodType}/> : active === 'Audit & Reports' ? <><SecurityChecklist apiBase={API_BASE}/><AuditView auditData={auditData} onRefresh={loadAudit} onRun={runReconciliation}/></> : active === 'Transaction Traceability' ? <TransactionTraceView rows={traceRows} total={traceTotal} offset={traceOffset} search={traceSearch} setSearch={setTraceSearch} onSearch={()=>loadTrace(0)} onPage={loadTrace}/> : active === 'Exception Center' ? <ExceptionCenterView exceptions={filteredExceptions} onExport={exportReport} search={search} setSearch={setSearch}/> : active === 'AI Harness' ? <AIHarnessView report={harnessReport} busy={harnessBusy} error={harnessError} onRun={runHarness} onRunTool={runHarnessTool} toolResult={harnessToolResult} toolBusy={harnessToolBusy}/> : active === 'CSP Transaction Counts' ? <CspTypeCountsView key={selectedHistory} snapshotRows={viewingHistory?historyCspType:null} monthLabel={viewingHistory?(summary?.historical_period_label||''):''}/> : active === 'CSP Analysis' ? <CspAnalysisView rows={filteredCsp} search={search} setSearch={setSearch} onExport={exportReport}/> : active === 'Transaction Analysis' ? <TransactionAnalysisView rows={type==="All Transaction Types" ? typeData : typeData.filter(r=>r.type===type)} socialSecurity={socialSecurity} search={search} setSearch={setSearch} onExport={exportReport}/> : <><ReconciliationView matmCommission={matmCommission} passbookCommission={passbookCommission} historicalWomenCspIncentive={viewingHistory ? (summary?.historical_snapshot ? (summary?.supplemental?.women_csp_incentive || null) : null) : null} viewingHistory={viewingHistory} ruralCommission={ruralCommission} dfsCommission={dfsCommission} tabCommission={tabCommission} loanLeadCommission={loanLeadCommission} summary={summary} uploadSources={uploadSources} dataError={dataError} cspData={cspData} typeData={typeData} sourceTypeData={sourceTypeData} sourceTypeTotal={sourceTypeTotal} exceptions={exceptions} pieData={pieData} search={search} setSearch={setSearch} csp="All CSPs" type="All Transaction Types" status="All Status" apiVersion={apiVersion} onShowFilters={()=>{setActive('Transaction Analysis');setShowFilters(true)}} onExport={exportReport} onNavigate={setActive}/></>}
+        {active === 'Data Upload' ? <UploadWorkspace onUploaded={()=>{setViewingHistory(false);setSelectedHistory("current");autoRunStarted.current=false; setSummary(null); setCspData([]); setTypeData([]); setSocialSecurity(null); setPassbookCommission(null); setRuralCommission(null); setSourceTypeData([]); setSourceTypeTotal(0); setExceptions([]); setDataError('Waiting for current upload reconciliation...'); void loadSourceStatus(false)}} sourceStatus={sourceStatus} onRunRequested={()=>runReconciliation(false)} /> : active === 'Successful Transactions' ? <SourceDataView kind="transactions" title="Successful Transaction Sheet" subtitle={viewingHistory?"Complete row-level data of the selected saved month, read from its stored upload.":"Complete row-level data fetched directly from the currently uploaded Successful Transaction source."} icon={Database} periodKey={viewingHistory?selectedHistory:null} periodLabel={viewingHistory?(summary?.historical_period_label||""):""}/> : active === 'BC Commission Data' ? <SourceDataView kind="commission" title="BC Commission Sheet" subtitle={viewingHistory?"Complete row-level data of the selected saved month, read from its stored upload.":"Complete row-level data fetched directly from the currently uploaded BC / Commission source."} icon={CircleDollarSign} periodKey={viewingHistory?selectedHistory:null} periodLabel={viewingHistory?(summary?.historical_period_label||""):""}/> : active === 'SBI Expected Commission Rule' ? <SourceDataView kind="expected_commission_rule" title="SBI Expected Commission Rule" subtitle="Permanent SBI commission master. Use the workbook-sheet selector to view both Consolidated Commission Master and Slabs & Incentive Matrices, including DFS targets, monthly incentives, and average-balance matrix." icon={FileText}/> : active === 'Data Processing' ? <ProcessingView periodKey={viewingHistory?selectedHistory:null}/> : active === 'Period Analysis' ? <PeriodAnalysisView grain={periodGrain} setGrain={setPeriodGrain} data={periodData} error={periodError} start={periodStart} setStart={setPeriodStart} end={periodEnd} setEnd={setPeriodEnd} csp={periodCsp} setCsp={setPeriodCsp} type={periodType} setType={setPeriodType}/> : active === 'Audit & Reports' ? <><SecurityChecklist apiBase={API_BASE}/><AuditView auditData={auditData} onRefresh={loadAudit} onRun={runReconciliation}/></> : active === 'Transaction Traceability' ? <TransactionTraceView rows={traceRows} total={traceTotal} offset={traceOffset} search={traceSearch} setSearch={setTraceSearch} onSearch={()=>loadTrace(0)} onPage={loadTrace}/> : active === 'Exception Center' ? <ExceptionCenterView exceptions={filteredExceptions} onExport={exportReport} search={search} setSearch={setSearch}/> : active === 'AI Harness' ? <AIHarnessView report={harnessReport} busy={harnessBusy} error={harnessError} onRun={runHarness} onRunTool={runHarnessTool} toolResult={harnessToolResult} toolBusy={harnessToolBusy}/> : active === 'CSP Transaction Counts' ? <CspTypeCountsView key={selectedHistory} snapshotRows={viewingHistory?historyCspType:null} monthLabel={viewingHistory?(summary?.historical_period_label||''):''}/> : active === 'CSP Analysis' ? <CspAnalysisView rows={filteredCsp} search={search} setSearch={setSearch} onExport={exportReport}/> : active === 'Transaction Analysis' ? <TransactionAnalysisView rows={type==="All Transaction Types" ? typeData : typeData.filter(r=>r.type===type)} socialSecurity={socialSecurity} search={search} setSearch={setSearch} onExport={exportReport}/> : <><ReconciliationView matmCommission={matmCommission} passbookCommission={passbookCommission} historicalWomenCspIncentive={viewingHistory ? (summary?.historical_snapshot ? (summary?.supplemental?.women_csp_incentive || null) : null) : null} viewingHistory={viewingHistory} ruralCommission={ruralCommission} dfsCommission={dfsCommission} tabCommission={tabCommission} loanLeadCommission={loanLeadCommission} summary={summary} uploadSources={uploadSources} dataError={dataError} cspData={cspData} typeData={typeData} sourceTypeData={sourceTypeData} sourceTypeTotal={sourceTypeTotal} exceptions={exceptions} pieData={pieData} search={search} setSearch={setSearch} csp="All CSPs" type="All Transaction Types" status="All Status" apiVersion={apiVersion} onShowFilters={()=>{setActive('Transaction Analysis');setShowFilters(true)}} onExport={exportReport} onNavigate={setActive}/></>}
         <footer className="enterprise-footer"><span><ShieldCheck size={13}/> Financial calculations use deterministic reconciliation rules.</span><span>AI assists with data understanding and exception explanations.</span></footer>
       </main>
     </div>
@@ -867,15 +872,12 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
       </div>
       <div className="rr-hero-score">
         <div className="rr-score-ring" aria-label={`${displayedHeroRate.toFixed(1)} percent controlled rate`}><svg viewBox="0 0 42 42" aria-hidden="true"><circle cx="21" cy="21" r="15.9155" fill="none" stroke="rgba(255,255,255,.15)" strokeWidth="3.5"/><circle cx="21" cy="21" r="15.9155" fill="none" stroke="white" strokeWidth="3.5" strokeLinecap="round" strokeDasharray={`${Math.min(100,Math.max(0,heroRate))} ${100-Math.min(100,Math.max(0,heroRate))}`} strokeDashoffset="25"/></svg><div><b>{displayedHeroRate.toFixed(1)}%</b></div></div>
-        <div className="rr-score-meta"><span>{allSourceRateAvailable ? (summary?.all_source_control_status === 'PROVISIONAL' ? 'Provisional control exceptions' : 'Included-control exceptions') : (overallRateAvailable ? 'Core exception groups' : 'Transaction exception groups')}</span><b>{fmt(heroExceptionGroups)}</b><small>{fmt(heroControlGroups)} {allSourceRateAvailable ? `controls in KPI: ${(summary?.all_source_control_included_categories || []).join(' + ')}` : (overallRateAvailable ? 'transaction + Rural control groups' : 'transaction control groups')}</small></div>
       </div>
     </section>
 
     <section className="rr-kpis">
       <div className="rr-kpi"><div className="rr-kpi-icon blue"><Database size={18}/></div><span>Total transaction amount</span><strong>{money0(transactionAmount)}</strong><small>Successful transaction source</small></div>
       <div className="rr-kpi"><div className="rr-kpi-icon teal"><CircleDollarSign size={18}/></div><span>Successful transactions</span><strong>{fmt(successful)}</strong><small>{fmt(successful)} source rows</small></div>
-      <div className="rr-kpi"><div className="rr-kpi-icon green"><CheckCircle2 size={18}/></div><span>Transaction reconciled groups</span><strong>{fmt(matched)}</strong><small>{matchRate.toFixed(1)}% of transaction control groups</small></div>
-      <div className="rr-kpi"><div className="rr-kpi-icon amber"><AlertTriangle size={18}/></div><span>Transaction exception groups</span><strong>{fmt(exceptionGroups)}</strong><small>{fmt(countMismatch)} count exceptions · {fmt(Number(summary?.count_missing_bc_groups||0))} missing BC groups</small></div>
       <div className="rr-kpi"><div className="rr-kpi-icon red"><TrendingUp size={18}/></div><span>Penalty / deduction</span><strong>{penalty==null?'N/A':money2(penalty)}</strong><small>{penalty==null?'Evidence unavailable':'Verified from BC source'}</small></div>
       <div className="rr-kpi"><div className="rr-kpi-icon indigo"><WalletCards size={18}/></div><span>BC net payable</span><strong>{netPayable==null?'N/A':money2(netPayable)}</strong><small>Gross commission less verified penalty</small></div>
     </section>
@@ -892,10 +894,7 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
 
     <section className="rr-control-strip">
       <div><div className="rr-control-icon green"><CheckCircle2 size={16}/></div><span>Approved rule coverage</span><b>{ruleCoverage.toFixed(1)}%</b><small>{fmt(approvedTransactions)} settlement-approved / {fmt(successful)} successful</small></div>
-      <div><div className="rr-control-icon amber"><AlertTriangle size={16}/></div><span>Count mismatches</span><b>{fmt(countMismatch)}</b><small>CSP + transaction type population</small></div>
-      <div><div className="rr-control-icon red"><CircleDollarSign size={16}/></div><span>Missing commission</span><b>{fmt(missingCommission)}</b><small>BC actual unavailable for groups</small></div>
       <div><div className="rr-control-icon blue"><Settings2 size={16}/></div><span>Rate master gaps</span><b>{fmt(rateMissing)}</b><small>Approved rule mapping required</small></div>
-      <div><div className="rr-control-icon purple"><Sparkles size={16}/></div><span>Unmapped groups</span><b>{fmt(unmapped)}</b><small>Transaction mapping review</small></div>
       <div><div className="rr-control-icon teal"><ShieldCheck size={16}/></div><span>Rural Commission controls</span><b>{ruralAvailable ? `${fmt(ruralMatched)} / ${fmt(ruralGroups)}` : 'N/A'}</b><small>{ruralAvailable ? 'Matched / total Rural CSP controls; tracked separately' : 'Current-period Rural CSP source required'}</small></div>
     </section>
 
@@ -938,10 +937,8 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
       <div className="rr-type-summary-strip">
         <div><span>Transaction types / controls</span><b>{fmt(typeTableCount)}</b></div>
         {sourceOnlyTypes.length>0 && <div><span>Source types with no BC line</span><b className="warn-text">{fmt(sourceOnlyTypes.length)}</b><small>{fmt(sourceOnlyTypes.reduce((t,r)=>t+Number(r.txns||0),0))} source transactions · bank paid nothing</small></div>}
-        <div><span>Count matched</span><b>{fmt(Number(summary?.count_matched_groups||0))}</b></div>
-        <div><span>Count mismatches</span><b className={countMismatch>0?'warn-text':''}>{fmt(countMismatch)}</b></div>
         <div><span>Missing commission</span><b className={missingCommission>0?'warn-text':''}>{fmt(missingCommission)}</b></div>
-        {Number(productCoverage.total||0)>0 && <div><span>Products in BC report</span><b>{fmt(productCoverage.total)}</b><small>{fmt(productCoverage.with_data||0)} reconciled · {fmt(productCoverage.monthly_control||0)} monthly controls</small></div>}
+        {Number(productCoverage.total||0)>0 && <div><span>Products in BC report</span><b>{fmt(productCoverage.total)}</b></div>}
         {Number(productCoverage.total||0)>0 && <div><span>Data not available</span><b className={Number(productCoverage.data_not_available||0)>0?'warn-text':''}>{fmt(productCoverage.data_not_available||0)}</b><small>bank paid {money2(productCoverage.data_not_available_commission||0)}</small></div>}
       </div>
       <div className="rr-type-table-wrap">
@@ -1107,8 +1104,8 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
 
     <section className="rr-control-summary-grid">
       <div className="rr-card"><div className="rr-card-head"><div><span className="rr-overline">EXCEPTION BREAKDOWN</span><h3>Why groups are not reconciled</h3><p>Use these categories to prioritize investigation across all transaction types.</p></div></div><div className="rr-exception-summary">
-        <div><span>Count mismatch</span><b>{fmt(countMismatch)}</b><small>CSP + transaction-type population</small></div>
-        <div><span>Missing commission</span><b>{fmt(missingCommission)}</b><small>No numeric BC commission for a matched population</small></div>
+        <div><span>Count mismatch</span><b>{fmt(countMismatch)}</b><small>{fmt(Number(summary?.count_bc_lower_groups||0))} groups: BC count lower, {fmt(Number(summary?.count_bc_lower_transactions||0))} txns to claim from bank · {fmt(Number(summary?.count_bc_higher_groups||0))} groups: BC count higher, {fmt(Number(summary?.count_bc_higher_transactions||0))} txns to verify on our side</small></div>
+        <div><span>Missing commission</span><b>{fmt(missingCommission)}</b><small>Bank paid nothing · claim {money2(summary?.missing_commission_claim_amount||0)} for {fmt(Number(summary?.missing_commission_claim_transactions||0))} txns · see Bank_Followup sheet in the export</small></div>
         <div><span>Mapping pending</span><b>{fmt(Number(summary?.pending_mapping_groups||0))}</b><small>Rule/mapping approval required</small></div>
         <div><span>Unmapped</span><b>{fmt(unmapped)}</b><small>No approved transaction mapping</small></div>
       </div></div>
@@ -1259,7 +1256,7 @@ function TransactionAnalysisView({rows,socialSecurity,search,setSearch,onExport}
   </div>
 }
 
-function SourceDataView({kind,title,subtitle,icon:Icon}) {
+function SourceDataView({kind,title,subtitle,icon:Icon,periodKey=null,periodLabel=""}) {
   const [data,setData]=useState(null), [search,setSearch]=useState(""), [query,setQuery]=useState(""), [offset,setOffset]=useState(0), [error,setError]=useState(""), [sheetName,setSheetName]=useState("");
   const limit=100;
   const load=async(nextOffset=offset,nextQuery=query,nextSheetName=sheetName)=>{
@@ -1268,17 +1265,18 @@ function SourceDataView({kind,title,subtitle,icon:Icon}) {
       const q=new URLSearchParams({offset:String(nextOffset),limit:String(limit)});
       if(nextQuery) q.set("search",nextQuery);
       if(nextSheetName) q.set("sheet_name",nextSheetName);
+      if(periodKey&&kind!=="expected_commission_rule") q.set("period_key",periodKey);
       const r=await fetch(`${API_BASE}/api/source-data/${kind}?${q.toString()}`);
       const d=await r.json();
       if(!r.ok) throw new Error(d.detail||"Source data could not be loaded.");
       setData(d); setOffset(nextOffset);
     }catch(e){setData(null);setError(e.message||"Source data could not be loaded.");}
   };
-  useEffect(()=>{load(0,"");},[kind]);
+  useEffect(()=>{setSearch("");setQuery("");load(0,"");},[kind,periodKey]);
   const submit=()=>load(0,search.trim());
   const rows=data?.rows||[], cols=data?.columns||[];
   return <div className="rr-analysis-page">
-    <PageToolbar overline="SOURCE DATA" title={title} text={`${subtitle} Nothing is added up or calculated here: every stored row is shown, page by page, with all its columns.`}/>
+    <PageToolbar overline={periodKey&&kind!=="expected_commission_rule"?`SOURCE DATA · SAVED MONTH${periodLabel?` · ${periodLabel}`:""}`:"SOURCE DATA"} title={title} text={`${subtitle} Nothing is added up or calculated here: every stored row is shown, page by page, with all its columns.`}/>
     {error&&<Notice tone="warn" title="Source data unavailable">{error}</Notice>}
     {data&&<>
       <div className="rr-source-file"><Icon size={16}/><div><strong>{data.filename||"Uploaded file"}</strong><span>Sheet: {data.sheet_name||"—"} · Period: {data.period_start||"—"} to {data.period_end||"—"}</span></div></div>
@@ -1306,9 +1304,9 @@ function TransactionTraceView({rows,total,offset,search,setSearch,onSearch,onPag
   </div>;
 }
 
-function ProcessingView(){
+function ProcessingView({periodKey=null}){
   const [data,setData]=useState(null); const [mapping,setMapping]=useState([]); const [audit,setAudit]=useState(null); const [error,setError]=useState("");
-  useEffect(()=>{(async()=>{try{const [a,b,c]=await Promise.all([fetch(`${API_BASE}/api/processing/summary`),fetch(`${API_BASE}/api/processing/mapping`),fetch(`${API_BASE}/api/reconciliation/condition-audit/summary`)]);const da=await a.json();const db=await b.json();const dc=await c.json();if(!a.ok)throw new Error(da.detail||"Upload transaction file first");if(!b.ok)throw new Error(db.detail||"Unable to load mapping");setData(da);setMapping(db);if(c.ok)setAudit(dc)}catch(e){setError(e.message||"Unable to load processing data")}})()},[]);
+  useEffect(()=>{setData(null);setMapping([]);setAudit(null);setError("");(async()=>{try{const pq=periodKey?`?period_key=${encodeURIComponent(periodKey)}`:"";const [a,b,c]=await Promise.all([fetch(`${API_BASE}/api/processing/summary${pq}`),fetch(`${API_BASE}/api/processing/mapping${pq}`),periodKey?Promise.resolve({ok:false,json:async()=>({})}):fetch(`${API_BASE}/api/reconciliation/condition-audit/summary`)]);const da=await a.json();const db=await b.json();const dc=await c.json();if(!a.ok)throw new Error(da.detail||"Upload transaction file first");if(!b.ok)throw new Error(db.detail||"Unable to load mapping");setData(da);setMapping(db);if(c.ok)setAudit(dc)}catch(e){setError(e.message||"Unable to load processing data")}})()},[periodKey]);
   if(error) return <div className="upload-result error"><AlertTriangle size={16}/><div><strong>Processing data unavailable</strong><span>{error}</span></div></div>;
   if(!data) return <div className="card"><div className="card-header"><div><h3>Processing transaction file...</h3><p>Loading deterministic validation and normalization results.</p></div></div></div>;
   return <div className="rr-analysis-page">
