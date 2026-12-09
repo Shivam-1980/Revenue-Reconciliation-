@@ -254,6 +254,9 @@ app=FastAPI(docs_url=None if APP_ENV in {"production", "hosted"} else "/docs", r
 platform_security.initialize_platform_db()
 database.init_schema()
 security_core.initialize_security_schema()
+# First administrator from INITIAL_ADMIN_EMAIL / INITIAL_ADMIN_PASSWORD (only when no user exists; see app/bootstrap_admin.py).
+from app.bootstrap_admin import create_initial_admin_from_env
+create_initial_admin_from_env()
 # Record what is in the workspace now (e.g. retire uploads cleared by the startup reset).
 db_sync.sync_in_background("system", "startup")
 
@@ -323,7 +326,8 @@ async def read_only_guard(request: Request, call_next):
 # security-header layers, so their 403/503 refusals carry those headers and the browser can read them.
 # Innermost: runs only after the sign-in check, and answers repeated heavy GETs from memory (see app/response_cache.py).
 app.add_middleware(ResponseCacheMiddleware)
-app.add_middleware(SessionMiddleware, secret_key=security_core.get_secret("PLATFORM_SESSION_SECRET"), same_site="lax", https_only=APP_ENV in {"production", "hosted"}, max_age=600)
+app.add_middleware(SessionMiddleware, secret_key=security_core.get_secret("PLATFORM_SESSION_SECRET"), same_site="lax", https_only=APP_ENV in {"production", "hosted"}, max_age=600,
+                   session_cookie=os.getenv("OIDC_STATE_COOKIE_NAME", "").strip() or "session", path=os.getenv("SESSION_COOKIE_PATH", "").strip() or "/")
 app.add_middleware(AuthEnforcementMiddleware)
 app.add_middleware(BaseHTTPMiddleware, dispatch=hosted_mode_guard)
 app.add_middleware(BaseHTTPMiddleware, dispatch=read_only_guard)
@@ -331,6 +335,8 @@ app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(RequestSafetyMiddleware)
 app.add_middleware(CORSMiddleware,allow_origins=[x.strip() for x in origins if x.strip()],allow_origin_regex=local_origin_regex,allow_credentials=True,allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Request-ID", "X-Eko-Workspace", "X-CSRF-Token", "X-API-Key"])
 app.include_router(security_core.router, prefix="/api/auth", tags=["Authentication"])
+from app.api import migration_restore
+app.include_router(migration_restore.router, prefix="/api/migration", tags=["One-time server move"])
 app.include_router(database_api.router, prefix="/api/database", tags=["Database"])
 app.include_router(agent_v1.router, prefix="/api/agent/v1", tags=["Agent API v1"])
 app.include_router(platform_security.router, prefix="/api/auth", tags=["Authentication"])

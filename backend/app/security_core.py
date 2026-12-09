@@ -34,7 +34,10 @@ SECRETS_PATH = secret_store.SECRETS_PATH
 APP_ENV = os.getenv("APP_ENV", "local").strip().lower()
 HOSTED = APP_ENV in {"production", "hosted"}
 
-SESSION_COOKIE = "eko_session"
+# Name and path are configurable for a shared host where the app lives under a sub-path (e.g. /revenue-recon/ on the eko-deploy platform),
+# so its cookie is never sent to, or overwritten by, other applications on the same domain. Defaults keep the old behaviour.
+SESSION_COOKIE = os.getenv("SESSION_COOKIE_NAME", "").strip() or "eko_session"
+SESSION_COOKIE_PATH = os.getenv("SESSION_COOKIE_PATH", "").strip() or "/"
 SESSION_IDLE_SECONDS = max(300, int(os.getenv("SESSION_IDLE_SECONDS", "1800")))
 SESSION_ABSOLUTE_SECONDS = max(SESSION_IDLE_SECONDS, int(os.getenv("SESSION_ABSOLUTE_SECONDS", "28800")))
 LOCKOUT_THRESHOLD = 5
@@ -274,7 +277,7 @@ def _open_session(conn, user, request: Request, now: int):
 
 def _set_session_cookie(response: Response, session_id: str, request: Request):
     response.set_cookie(SESSION_COOKIE, session_id, max_age=SESSION_ABSOLUTE_SECONDS, httponly=True,
-                        secure=_cookie_secure(request), samesite="strict", path="/")
+                        secure=_cookie_secure(request), samesite="strict", path=SESSION_COOKIE_PATH)
 
 
 @router.post("/logout")
@@ -287,7 +290,7 @@ def logout(request: Request, response: Response):
             conn.commit()
         finally:
             conn.close()
-    response.delete_cookie(SESSION_COOKIE, path="/")
+    response.delete_cookie(SESSION_COOKIE, path=SESSION_COOKIE_PATH)
     return {"signed_out": True}
 
 
@@ -411,7 +414,8 @@ def authorization_error(principal: dict, method: str, path: str) -> str | None:
 
 
 def is_public(path: str) -> bool:
-    return path in PUBLIC_PATHS or (not HOSTED and path in DOC_PATHS) or not path.startswith(("/api/", "/docs", "/redoc", "/openapi"))
+    # /api/migration/ checks its own one-time token (MIGRATION_RESTORE_TOKEN) and answers 404 when that secret is not set.
+    return path in PUBLIC_PATHS or path.startswith("/api/migration/") or (not HOSTED and path in DOC_PATHS) or not path.startswith(("/api/", "/docs", "/redoc", "/openapi"))
 
 
 

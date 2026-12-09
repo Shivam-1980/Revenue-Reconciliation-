@@ -53,3 +53,24 @@ def test_compose_images_carry_the_version_tag_used_for_roll_back():
     assert compose.count("${EKO_IMAGE_TAG:-latest}") == 2
     ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
     assert ".eko_previous_tag" in ignore
+
+
+def test_eko_deploy_manifest_fits_the_platform_rules():
+    """eko-deploy.toml (rack server, https://indev.eko.in/revenue-recon/): the platform rejects EKO_* env names, root users and
+    more than 4096 MB per user, and every declared secret must exist on the server."""
+    import re
+    import tomllib
+    doc = tomllib.loads((ROOT / "eko-deploy.toml").read_text(encoding="utf-8"))
+    services = [doc["web"]] + doc["service"]
+    total = 0
+    for s in services:
+        assert not any(k.upper().startswith(("EKO_", "DOCKER_")) for k in s.get("env", {}))
+        assert 1000 <= int(s["user"]) <= 65534
+        m = re.fullmatch(r"(\d+)([mg])", s["resources"]["memory"])
+        total += int(m.group(1)) * (1024 if m.group(2) == "g" else 1)
+    assert total <= 4096
+    assert {s["name"] for s in doc["service"]} == {"db", "api", "worker", "backup"}
+    secrets = set().union(*(s.get("secrets", []) for s in services))
+    assert secrets == {"POSTGRES_PASSWORD", "DATABASE_URL", "PLATFORM_SESSION_SECRET", "PLATFORM_TOKEN_SECRET", "EKO_ENCRYPTION_KEY"}
+    dockerfile = (ROOT / "backend" / "Dockerfile").read_text(encoding="utf-8")
+    assert "FROM app AS eko-platform" in dockerfile and dockerfile.rstrip().endswith("FROM app")   # compose still builds the default image

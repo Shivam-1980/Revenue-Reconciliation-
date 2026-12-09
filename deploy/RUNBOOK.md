@@ -135,3 +135,31 @@ To handle more organisations or more users, add stacks (section 8) rather than a
   been built on this Windows machine, but the CI job builds them on Linux; all pinned wheels, including `pgserver`, have manylinux builds.
 - **TODO image digests.** Base images are pinned by minor tag (`python:3.12`, `node:22`, `nginx:1.27`, `postgres:16`), not by digest. Pin
   `@sha256:...` digests after the first successful build on your server.
+
+## 12. Shared EKO rack server (eko-deploy platform, no sudo)
+The EKO R730 is shared by many teams, so `deploy/install.sh` is **not** used there. The app runs through the server's own
+`eko-deploy` platform at `https://indev.eko.in/revenue-recon/` as an ordinary user (project file: `eko-deploy.toml`,
+platform images: `deploy/eko-platform/`, backend build target `eko-platform`).
+
+```bash
+# once
+eko-deploy init revenue-recon --dir ~/apps/revenue-recon
+eko-deploy secret set revenue-recon POSTGRES_PASSWORD        # and DATABASE_URL, PLATFORM_SESSION_SECRET,
+                                                              #     PLATFORM_TOKEN_SECRET, EKO_ENCRYPTION_KEY
+# every new version (copy the code into ~/apps/revenue-recon first)
+eko-deploy deploy revenue-recon
+eko-deploy status revenue-recon      # logs: eko-deploy logs revenue-recon --service api
+eko-deploy rollback revenue-recon
+```
+* A changed sidecar (api, worker, backup, db) is not replaced automatically: `eko-deploy recreate-service revenue-recon api`
+  **removes** it (volumes are kept) and the next `deploy` creates it again, so the API is down for 1-2 minutes in between.
+* The platform forbids `EKO_*` names in the project's environment; the app's fixed `EKO_*` settings are in the `eko-platform`
+  stage of `backend/Dockerfile`. Memory for all services together is limited to 4096 MB per user.
+* First administrator without a shell: set the secrets `INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_PASSWORD`, add them to the api
+  `secrets` list, deploy; they are used only while no user exists. Remove both after the first sign-in.
+* Moving a laptop installation: set the secret `MIGRATION_RESTORE_TOKEN` (64 random hex characters), add it to the api
+  `secrets`, deploy, then upload a bundle (`backup.ekobak` + `files/reconciliation_history/...` + `files/audit/run_log.csv`) in
+  chunks to `/api/migration/chunk/<n>`, start `/api/migration/restore` and poll `/api/migration/status` (header
+  `X-Restore-Token`; see `backend/app/api/migration_restore.py`). Remove the secret afterwards: the routes then answer 404.
+* Like `start.bat` on the laptop, every API start clears the current-month workspace and rebuilds the SBI rule master
+  (`EKO_RESET_WORKSPACE_ON_START=false` keeps it). Saved months in the database are not touched.

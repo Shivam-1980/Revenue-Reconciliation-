@@ -23,6 +23,11 @@ _ISO_DATE_RE = re.compile(rf"^\d{{4}}-{_MM}-(?:0[1-9]|[12]\d|3[01])$")
 INDEX_DIR = HISTORY_DIR / "_index"
 
 
+def _index_dir() -> Path:
+    """Always next to the CURRENT HISTORY_DIR (tests point HISTORY_DIR at a temp folder; the index must follow it)."""
+    return HISTORY_DIR / "_index"
+
+
 def _period_key(meta: dict, transaction_csv: Path | None = None) -> tuple[str, str]:
     tx = meta.get("transactions") or {}
     raw_start = str(tx.get("period_start") or "")[:10]
@@ -267,9 +272,9 @@ def _index_row(snap: dict, stem: str) -> dict:
 def _write_index(key: str, snap: dict) -> None:
     """Small sidecar so the history list never has to parse full snapshots."""
     try:
-        INDEX_DIR.mkdir(parents=True, exist_ok=True)
-        target = INDEX_DIR / f"{key}.json"
-        temp = INDEX_DIR / f"{key}.{uuid.uuid4().hex}.tmp"
+        _index_dir().mkdir(parents=True, exist_ok=True)
+        target = _index_dir() / f"{key}.json"
+        temp = _index_dir() / f"{key}.{uuid.uuid4().hex}.tmp"
         try:
             temp.write_text(json.dumps(_safe(_index_row(snap, key)), ensure_ascii=False, allow_nan=False), encoding="utf-8")
             temp.replace(target)
@@ -280,7 +285,7 @@ def _write_index(key: str, snap: dict) -> None:
 
 
 def _read_index_row(path: Path):
-    idx = INDEX_DIR / f"{path.stem}.json"
+    idx = _index_dir() / f"{path.stem}.json"
     try:
         if idx.is_file() and idx.stat().st_mtime_ns >= path.stat().st_mtime_ns:
             return json.loads(idx.read_text(encoding="utf-8"))

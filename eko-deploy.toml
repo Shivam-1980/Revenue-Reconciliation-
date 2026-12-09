@@ -1,0 +1,67 @@
+# eko-deploy project file: deploys this app on the EKO R730 at https://indev.eko.in/revenue-recon/ (no sudo, no nginx edits).
+#   eko-deploy init revenue-recon --dir ~/apps/revenue-recon      (once)
+#   eko-deploy secret set revenue-recon NAME                      (once per secret, see the list below)
+#   eko-deploy deploy revenue-recon                               (every new version; old release serves until the new one is healthy)
+# Other servers use docker-compose.yml + deploy/install.sh instead; this file is ignored there.
+# Memory: 128 + 640 + 1536 + 896 + 768 = 3968 MB (the platform allows 4096 MB per user).
+schema = 1
+
+[web]
+build = { context = ".", dockerfile = "deploy/eko-platform/web.Dockerfile" }
+port = 8080
+health_path = "/health"
+user = "10001"
+tmpfs = ["/tmp"]
+resources = { memory = "128m", cpus = 1.0, pids = 128 }
+
+[route]
+mode = "strip"
+max_body = "60m"
+timeout = 300
+
+[[service]]
+name = "db"
+build = { context = ".", dockerfile = "deploy/eko-platform/db.Dockerfile" }
+user = "10001"
+secrets = ["POSTGRES_PASSWORD"]
+volumes = [{ name = "pgdata", path = "/pgdata" }]
+tmpfs = ["/tmp", "/var/run/postgresql"]
+resources = { memory = "640m", cpus = 2.0, pids = 256 }
+health = { cmd = ["pg_isready", "-h", "127.0.0.1", "-U", "eko", "-d", "eko_reconciliation"], interval = 10, timeout = 5, retries = 10, start_period = 30 }
+
+[[service]]
+name = "api"
+build = { context = ".", dockerfile = "backend/Dockerfile", target = "eko-platform" }
+command = ["api"]
+port = 8000
+user = "10001"
+read_only = false
+env = { CORS_ORIGINS = "https://indev.eko.in", SESSION_COOKIE_NAME = "recon_session", SESSION_COOKIE_PATH = "/revenue-recon/", OIDC_STATE_COOKIE_NAME = "recon_oidc_state" }
+secrets = ["DATABASE_URL", "PLATFORM_SESSION_SECRET", "PLATFORM_TOKEN_SECRET", "EKO_ENCRYPTION_KEY"]
+volumes = [{ name = "appdata", path = "/app/backend/app/data" }, { name = "state", path = "/app/backend/data" }, { name = "backups", path = "/backups" }]
+resources = { memory = "1536m", cpus = 2.0, pids = 512 }
+health = { cmd = ["curl", "-fsS", "http://127.0.0.1:8000/ready"], interval = 30, timeout = 5, retries = 3, start_period = 90 }
+
+[[service]]
+name = "worker"
+build = { context = ".", dockerfile = "backend/Dockerfile", target = "eko-platform" }
+command = ["worker"]
+user = "10001"
+read_only = false
+env = { CORS_ORIGINS = "https://indev.eko.in" }
+secrets = ["DATABASE_URL", "PLATFORM_SESSION_SECRET", "PLATFORM_TOKEN_SECRET", "EKO_ENCRYPTION_KEY"]
+volumes = [{ name = "appdata", path = "/app/backend/app/data" }, { name = "state", path = "/app/backend/data" }, { name = "backups", path = "/backups" }]
+resources = { memory = "896m", cpus = 2.0, pids = 512 }
+health = { cmd = ["sh", "-c", "kill -0 1"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
+
+[[service]]
+name = "backup"
+build = { context = ".", dockerfile = "backend/Dockerfile", target = "eko-platform" }
+command = ["backup"]
+user = "10001"
+read_only = false
+env = { CORS_ORIGINS = "https://indev.eko.in", BACKUP_INTERVAL_SECONDS = "86400" }
+secrets = ["DATABASE_URL", "PLATFORM_SESSION_SECRET", "PLATFORM_TOKEN_SECRET", "EKO_ENCRYPTION_KEY"]
+volumes = [{ name = "appdata", path = "/app/backend/app/data" }, { name = "state", path = "/app/backend/data" }, { name = "backups", path = "/backups" }]
+resources = { memory = "768m", cpus = 1.0, pids = 128 }   # a backup of ~1 million rows peaks at ~410 MB
+health = { cmd = ["sh", "-c", "kill -0 1"], interval = 60, timeout = 5, retries = 3, start_period = 30 }

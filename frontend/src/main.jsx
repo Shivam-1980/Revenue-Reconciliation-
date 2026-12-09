@@ -580,7 +580,7 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
     <header className="enterprise-topbar">
       <NavToggle open={navOpen} onClick={()=>setNavOpen(v=>!v)}/>
       <div className="enterprise-brand">
-        <div className="enterprise-logo"><img src="/eko-logo.png" alt="Eko"/></div>
+        <div className="enterprise-logo"><img src={`${import.meta.env.BASE_URL}eko-logo.png`} alt="Eko"/></div>
         <div><div className="enterprise-title">Revenue Reconciliation</div><div className="enterprise-subtitle">EKO × SBI · BC Commission Control Center</div></div>
       </div>
       <div className="enterprise-top-actions">

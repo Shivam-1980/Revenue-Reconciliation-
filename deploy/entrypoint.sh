@@ -41,6 +41,12 @@ cmd="${1:-api}"
 case "$cmd" in
   api)
     shift || true
+    # 4) Same as start.bat on the laptop: every (re)start of the API begins with a clean current-period workspace (fresh uploads are
+    #    requested) and rebuilds the normalised SBI rule master from the permanent rule book. Saved months in the database are untouched.
+    #    EKO_RESET_WORKSPACE_ON_START=false keeps the workspace across restarts.
+    if [ "${EKO_RESET_WORKSPACE_ON_START:-true}" = "true" ]; then
+      python /app/backend/reset_initial_data.py
+    fi
     exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 \
       --proxy-headers --forwarded-allow-ips "${EKO_FORWARDED_ALLOW_IPS:-172.31.250.10}" \
       --log-config /app/deploy/logging.json "$@"

@@ -154,7 +154,7 @@ function LoginScreen({ apiBase, notice, ssoError, onSignedIn }) {
 
   return <div className="auth-shell">
     <aside className="auth-brand">
-      <img src="/eko-logo.png" alt="Eko" className="auth-logo"/>
+      <img src={`${import.meta.env.BASE_URL}eko-logo.png`} alt="Eko" className="auth-logo"/>
       <h1>Revenue Reconciliation</h1>
       <p>SBI Business Correspondent commission control centre.</p>
       <ul>
