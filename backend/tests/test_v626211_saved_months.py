@@ -132,3 +132,44 @@ def test_database_sync_never_fails_when_the_month_cannot_be_determined(monkeypat
     from app.services import db_sync
     out = db_sync.save_month_files("tester", {"transactions": None})
     assert out["saved"] is False and out["reason"]
+
+
+def _meta(data, **tx):
+    meta = json.loads((data / "upload_metadata.json").read_text(encoding="utf-8"))
+    meta["transactions"] = {**meta["transactions"], **tx}
+    (data / "upload_metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+    return meta
+
+
+def test_a_month_is_never_saved_with_another_months_transaction_file(db, ws):  # noqa: F811
+    """Seen live on 2026-10: a background save stored September's transactions under October."""
+    data, _ = ws
+    database.init_schema()
+    _meta(data, period_start="2026-09-01", period_end="2026-09-30")
+    with pytest.raises(ValueError, match="for 2026-09, not 2026-08"):
+        period_store.save_period("2026-08", "August 2026", "tester")
+    assert "2026-08" not in period_store.saved_periods()
+
+
+def test_transaction_and_bc_files_from_different_uploads_are_not_saved_together(db, ws):  # noqa: F811
+    data, _ = ws
+    database.init_schema()
+    meta = _meta(data, period_end="2026-08-31", batch_id="new-upload")
+    meta["commission"] = {"filename": "BC OCT", "batch_id": "old-upload"}
+    (data / "upload_metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(ValueError, match="different uploads"):
+        period_store.save_period("2026-08", "August 2026", "tester")
+
+
+def test_a_transaction_file_that_does_not_match_its_upload_record_is_not_saved(db, ws):  # noqa: F811
+    """The file is written before its upload record: a save in between must not store the new file under the old month."""
+    data, _ = ws
+    database.init_schema()
+    _meta(data, period_end="2026-08-31", rows=5)              # the file on disk has 1 row
+    with pytest.raises(ValueError, match="1 rows but its upload record says 5"):
+        period_store.save_period("2026-08", "August 2026", "tester")
+    _meta(data, rows=1, batch_id="b1")
+    meta = json.loads((data / "upload_metadata.json").read_text(encoding="utf-8"))
+    meta["commission"] = {"filename": "BC AUG", "batch_id": "b1"}
+    (data / "upload_metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert period_store.save_period("2026-08", "August 2026", "tester")["files"] == 7

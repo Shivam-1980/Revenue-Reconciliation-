@@ -57,23 +57,75 @@ def save_period(period_key: str, period_label: str | None = None, saved_by: str 
         return _save_period_locked(period_key, period_label, saved_by)
 
 
+def _csv_rows(data: bytes) -> int:
+    import csv
+    return max(0, sum(1 for _ in csv.reader(io.StringIO(data.decode("utf-8-sig", errors="replace")))) - 1)
+
+
+def _check_rows_match(meta_bytes: bytes | None, tx_rows: int | None) -> None:
+    """The transaction file must be the one its metadata describes (a newer file next to older metadata is refused)."""
+    if not meta_bytes or tx_rows is None:
+        return
+    try:
+        expected = (json.loads(meta_bytes).get("transactions") or {}).get("rows")
+    except ValueError:
+        return
+    if isinstance(expected, int) and expected != tx_rows:
+        raise ValueError(f"The workspace transaction file has {tx_rows:,} rows but its upload record says {expected:,} "
+                         "(another upload is in progress); the month was not saved.")
+
+
+def check_bundle_matches(period_key: str, meta_bytes: bytes | None) -> None:
+    """Refuse to store a bundle under the wrong month or with files from two different uploads.
+
+    Saving runs in the background after an upload; if the next upload lands meanwhile, the workspace can hold one month's
+    transaction file next to another month's BC report (seen on 2026-10: September transactions stored as October)."""
+    if not meta_bytes:
+        return
+    try:
+        meta = json.loads(meta_bytes)
+    except ValueError:
+        return
+    tx = meta.get("transactions") or {}
+    cm = meta.get("commission") or {}
+    start, end = str(tx.get("period_start") or "")[:7], str(tx.get("period_end") or "")[:7]
+    single_month = len(period_key) == 7 and period_key[4] == "-"
+    if single_month and start and end and (start != period_key or end != period_key):
+        raise ValueError(f"The workspace transaction file is for {start if start == end else start + ' to ' + end}, "
+                         f"not {period_key}; the month was not saved.")
+    if tx.get("batch_id") and cm.get("batch_id") and tx["batch_id"] != cm["batch_id"]:
+        raise ValueError("The transaction file and the BC commission file in the workspace are from different uploads; "
+                         "the month was not saved.")
+
+
 def _save_period_locked(period_key: str, period_label: str | None = None, saved_by: str | None = None) -> dict:
     files = list(_source_files())
     if not any(p.parent.name == "transactions" for p in files) or not any(p.parent.name == "commissions" for p in files):
         raise ValueError("The transaction and BC commission sources must be present to save a month.")
+    meta_path = DATA / META_FILE
+    meta_before = meta_path.read_bytes() if meta_path.exists() else None
+    check_bundle_matches(period_key, meta_before)
+    tx_rows = None
     buf = io.BytesIO()
     manifest = []
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:       # level 1: ~4x faster, size within a few percent
         for path in files:
             rel = path.relative_to(DATA).as_posix()
             data = path.read_bytes()
+            if rel == "transactions/latest_transactions.csv":
+                tx_rows = _csv_rows(data)
             already_compressed = rel.lower().endswith((".xlsx", ".zip"))                  # re-deflating an xlsx saves nothing and costs seconds
             zf.writestr(rel, data, compress_type=zipfile.ZIP_STORED if already_compressed else zipfile.ZIP_DEFLATED)
             manifest.append({"file": rel, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
-        meta_path = DATA / META_FILE
-        if meta_path.exists():
-            zf.writestr(META_FILE, meta_path.read_bytes())
-            manifest.append({"file": META_FILE, "bytes": meta_path.stat().st_size})
+        if meta_before is not None:
+            zf.writestr(META_FILE, meta_before)
+            manifest.append({"file": META_FILE, "bytes": len(meta_before)})
+    meta_after = meta_path.read_bytes() if meta_path.exists() else None
+    if meta_after != meta_before:
+        # An upload changed the workspace while it was being read: the bundle could mix two uploads. Not saved;
+        # the sync that follows that upload saves the month again from a consistent workspace.
+        raise ValueError("The workspace changed while the month was being saved (another upload); the month was not saved.")
+    _check_rows_match(meta_before, tx_rows)
     plain = buf.getvalue()
     blob = crypto_store.encrypt_bytes(plain)           # uploaded files contain customer data: stored encrypted (AES-256-GCM)
     row = {"period_key": period_key, "period_label": period_label or period_key, "saved_at": int(time.time()), "saved_by": saved_by,

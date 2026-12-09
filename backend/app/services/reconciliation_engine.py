@@ -9,6 +9,7 @@ from .commission_engine import add_expected_commission
 from .number_parser import parse_numeric_series, parse_date_series, map_unique
 from .fast_text import on_unique
 from .social_security_rules import pmjjby_rate_for_period, PMSBY_COMMISSION_PER_ENROLLMENT, PMJJBY_PREMIUM_MONTHS
+from .repeat_rule import repeat_day_groups
 
 BASE_DIR=__import__("pathlib").Path(__file__).resolve().parents[1]
 MAPPING_MASTER_PATH=BASE_DIR / "data" / "transaction_type_mapping_master.csv"
@@ -525,11 +526,53 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
     tx['successful_transactions']=1
     tx['transaction_amount']=tx['amount'].fillna(0)
 
+    # Repeat rule (repeat_rule.py): the bank pays a customer's same-day transactions at one CSP (same type) as ONE
+    # transaction on the combined amount. The first transaction of such a customer-day is priced at the day's total;
+    # the later ones (repeats) stay in the successful count but get no expected commission and are not payable.
+    _rg=repeat_day_groups(tx)
+    tx['repeat_not_payable']=_rg['repeat'].astype(int)
+    tx['repeat_day_amount']=_rg['day_amount']
+    _rules=rate_rules if rate_rules is not None and not rate_rules.empty else None
+    _in_group=tx['join_type'].notna() & _rg['day_group'].ge(0)
+    # Each transaction of a merged customer-day priced on its own amount: the fallback when the combined amount
+    # cannot be priced, and the base of "repeats not payable" (what they would have earned paid one by one).
+    _single=None
+    if _in_group.any():
+        if _rules is not None:
+            # calculate_expected directly: a second add_expected_commission call would evict its one-entry cache.
+            from .rate_master import calculate_expected as _calc_expected
+            _single,_=_calc_expected(tx[_in_group].copy(),_rules)
+        else:
+            _single,_=add_expected_commission(tx[_in_group].copy(),None)
     mapped_tx=tx[tx['join_type'].notna()].copy()
-    if rate_rules is not None and not rate_rules.empty:
-        mapped_tx,rate_info=add_expected_commission(mapped_tx,rate_rules)
+    _lead=mapped_tx['repeat_day_amount'].notna()
+    if _lead.any():
+        mapped_tx.loc[_lead,'amount']=mapped_tx.loc[_lead,'repeat_day_amount']
+    mapped_tx,rate_info=add_expected_commission(mapped_tx,_rules)
+    if _single is not None:
+        _ok=lambda f: (f['rate_status'].astype('string').str.startswith('Applied').fillna(False)
+                       & pd.to_numeric(f.get('condition_failure',0),errors='coerce').fillna(0).eq(0))
+        _lead_idx=mapped_tx.index[_lead.reindex(mapped_tx.index,fill_value=False).to_numpy()]
+        _lead_ok=_ok(mapped_tx.loc[_lead_idx])
+        # Combined amount not payable as one transaction (above a limit, no rule): the bank pays each on its own.
+        _split_groups=set(_rg.loc[_lead_idx[~_lead_ok.to_numpy()],'day_group'])
+        if _split_groups:
+            _split=_rg['day_group'].isin(_split_groups) & tx['join_type'].notna()
+            _cols=[c for c in _single.columns if c in mapped_tx.columns and c!='amount']
+            _rows=tx.index[_split]
+            mapped_tx.loc[_rows,_cols]=_single.loc[_rows,_cols]
+            tx.loc[_rows,'repeat_not_payable']=0
+            tx.loc[_rows,'repeat_day_amount']=float('nan')
+            _rg.loc[_rows,'day_group']=-1
+        tx['repeat_expected_commission']=0.0
+        _merged=tx.index[_in_group & _rg['day_group'].ge(0)]
+        if len(_merged):
+            _charged=pd.to_numeric(mapped_tx.loc[_merged,'expected_commission'],errors='coerce').fillna(0.0)
+            _charged=_charged.where(~tx.loc[_merged,'repeat_not_payable'].eq(1),0.0)
+            tx.loc[_merged,'repeat_expected_commission']=(
+                pd.to_numeric(_single.loc[_merged,'expected_commission'],errors='coerce').fillna(0.0)-_charged).round(2)
     else:
-        mapped_tx,rate_info=add_expected_commission(mapped_tx,None)
+        tx['repeat_expected_commission']=0.0
     for c in ['expected_commission','commission_rule_id','rate_status','rule_exists','condition_failure','required_evidence_missing','condition_fail_reason']:
         if c not in mapped_tx.columns: mapped_tx[c]=pd.NA
     tx.loc[mapped_tx.index,['expected_commission','commission_rule_id','rate_status','rule_exists','condition_failure','required_evidence_missing','condition_fail_reason']]=mapped_tx[['expected_commission','commission_rule_id','rate_status','rule_exists','condition_failure','required_evidence_missing','condition_fail_reason']]
@@ -559,6 +602,12 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
     tx['expected_commission_low']=tx['expected_commission']
     tx['expected_commission_high']=tx['expected_commission']
     tx['geography_status']=on_unique(tx['rate_status'].astype('string'), lambda x: x.map(lambda v: 'Resolved' if str(v).startswith('Applied') else 'Unresolved'))
+    # A repeat keeps its rule and stays in the successful count, but has no expected commission (its amount is
+    # already in the first transaction's combined amount) and is left out of the payable count.
+    _repeat=tx['repeat_not_payable'].eq(1)
+    if _repeat.any():
+        for _c in ['expected_commission','verified_expected_commission','expected_commission_low','expected_commission_high']:
+            tx.loc[_repeat & tx[_c].notna(),_c]=0.0
 
     # Geography is never inferred. If the uploaded transaction/commission source
     # does not provide CSP Rural/Urban and the SBI rule has different payouts, the
@@ -590,6 +639,8 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
         ('condition_fail_transactions','condition_fail_transactions','sum'),
         ('required_evidence_transactions','required_evidence_missing','sum'),
         ('expected_transaction_rows','expected_transaction_rows','sum'),
+        ('repeat_transactions','repeat_not_payable','sum'),
+        ('repeat_expected_commission','repeat_expected_commission','sum'),
     ])
     txg['is_supplemental']=False
 
@@ -609,7 +660,8 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
         'AEPS ONUS DEPOSIT',
     }
     cm058_src = tx[tx['transaction_type'].isin(CM058_ELIGIBLE_SOURCE_TYPES)
-                   & pd.to_numeric(tx['condition_fail_transactions'], errors='coerce').fillna(0).eq(0)].copy()
+                   & pd.to_numeric(tx['condition_fail_transactions'], errors='coerce').fillna(0).eq(0)
+                   & tx['repeat_not_payable'].eq(0)].copy()
     if not cm058_src.empty:
         cm058_rows = cm058_src.groupby('csp_id', as_index=False, dropna=False).agg(
             successful_transactions=('successful_transactions','sum'),
@@ -947,6 +999,10 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
     else:
         r=txg.merge(cmg,left_on=['csp_id','bc_join_type'],right_on=['csp_id','bc_join_type'],how='outer',indicator=True,suffixes=('','_bc'))
     r['successful_transactions']=r['successful_transactions'].fillna(0).astype(int)
+    r['repeat_transactions']=pd.to_numeric(r.get('repeat_transactions',0),errors='coerce').fillna(0).astype(int)
+    r['repeat_expected_commission']=pd.to_numeric(r.get('repeat_expected_commission',0),errors='coerce').fillna(0.0).round(2)
+    # Payable = successful minus repeats (SBI does not pay a repeat). This is the count compared with the BC report.
+    r['payable_transactions']=(r['successful_transactions']-r['repeat_transactions']).clip(lower=0)
     r['transaction_amount']=pd.to_numeric(r['transaction_amount'],errors='coerce').fillna(0)
     r['expected_commission']=pd.to_numeric(r['expected_commission'],errors='coerce')
     r['expected_commission_low']=pd.to_numeric(r.get('expected_commission_low'),errors='coerce')
@@ -961,7 +1017,7 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
     # compared with successful transaction rows. Average-balance/incentive/penalty
     # values are never interpreted as transaction counts.
     has_base=(r['measurement_type'].eq('TRANSACTION_COUNT') & r['report_base'].notna() & r['successful_transactions'].gt(0))
-    r.loc[has_base,'count_variance']=r.loc[has_base,'successful_transactions']-r.loc[has_base,'report_base']
+    r.loc[has_base,'count_variance']=r.loc[has_base,'payable_transactions']-r.loc[has_base,'report_base']
     r['count_match_status']=pd.NA
     r.loc[has_base & r['count_variance'].abs().le(1e-9),'count_match_status']='MATCH'
     r.loc[has_base & r['count_variance'].abs().gt(1e-9),'count_match_status']='SOURCE_COUNT_DIFFERENCE'

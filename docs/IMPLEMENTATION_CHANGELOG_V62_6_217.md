@@ -34,3 +34,14 @@ Based on V62.6.216. **No calculation, rule or screen logic changed.** The August
 - Entrypoint refreshes `transaction_type_mapping_master.csv` and `rural_transaction_type_mapping.csv` on every start, no longer hides copy errors, and fails if `upload_metadata.json` is missing after seeding.
 - CI: `permissions: contents: read` and `timeout-minutes` per job. `tools/package_release.py` skips `.env*` (except `*.example`), all of `backend/data`, and symlinks.
 - Python 3.12: base image, CI and requirements note moved to 3.12 after the same pinned packages installed cleanly and the backend suite passed on 3.12. Not changed: image digest pinning (TODO). Nothing was built with Docker or started here.
+
+## Repeat rule and variance remarks (December 2026)
+- New `backend/app/services/repeat_rule.py`: a **repeat** is a second or later successful transaction of the same customer account, at the same CSP, of the same type, on the same day. The account column per type is `to` for Money Transfer, AEPS ONUS deposit and ATM deposit, and `from` for AEPS ONUS withdrawal/fund transfer and ATM ONUS withdrawal/fundstransfer. Masked or blank accounts never make a repeat.
+- The bank pays such a customer-day as **one** transaction on the **combined amount** (checked on August, September and October 2026). The engine now prices the day's first transaction on the day's total, gives repeats an expected commission of 0, and compares the bank count with **payable = successful - repeats**. If the combined amount falls outside every slab, each transaction is priced on its own and the day is not treated as a repeat.
+- New result columns `repeat_transactions`, `payable_transactions`, `repeat_expected_commission`; the CM058 AEPS incentive leaves repeats out. `repeat_rule.py` is part of the engine signature, so cached results are recalculated.
+- Variance remarks: plain-words reason for every commission difference (repeats left out, bank paid repeats, similar-type shift, unexplained). Months saved before the repeat rule keep the earlier remark logic until they are re-run.
+- Dashboard: the Variance Breakdown card was removed; a saved month is no longer opened automatically on start; "probable repeat" is called "repeat" everywhere.
+- Saved months: a month is not stored if the workspace changed during the save, if the transaction file is for another month, or if the transaction and BC files come from different uploads.
+- Re-run results with the repeat rule: August 2026 99.08 % (gap Rs 33,229), September 2026 98.77 % (Rs 43,532), October 2026 98.50 % (Rs 56,618).
+- Not changed: the Daily/Period analysis does not apply the repeat rule yet.
+- Tests: `backend/tests/test_repeat_rule.py`, `backend/tests/test_variance_remarks.py`, saved-month guards in `backend/tests/test_v626211_saved_months.py`.

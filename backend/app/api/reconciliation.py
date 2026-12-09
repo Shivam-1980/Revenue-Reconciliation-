@@ -65,7 +65,8 @@ def _signature():
     svc = BASE_DIR / 'services'
     engine_parts = []
     for name in ('reconciliation_engine.py', 'commission_engine.py', 'rate_master.py', 'transaction_processor.py',
-                 'control_population.py', 'exception_engine.py', 'rural_commission.py', 'social_security_rules.py'):
+                 'control_population.py', 'exception_engine.py', 'rural_commission.py', 'social_security_rules.py',
+                 'repeat_rule.py'):
         fp = svc / name
         try:
             engine_parts.append(file_sha256(fp) if fp.is_file() else '')
@@ -657,8 +658,8 @@ def time_view(grain:str='day', start_date:str|None=None, end_date:str|None=None,
 
 _REMARKS_CACHE={}
 
-def _remarks_for(period_key):
-    """(remarks frame, summary) for the current workspace or a saved month; cached until the sources change."""
+def _remarks_entry(period_key):
+    """Cached {'out','summ','breakdown'} for the current workspace or a saved month; rebuilt when the sources change."""
     from app.services import variance_remarks as vr
     saved=isinstance(period_key,str) and bool(period_key) and period_key!='current'
     if saved:
@@ -675,11 +676,23 @@ def _remarks_for(period_key):
         _require_sources(); res=load_result(); tx=None
         st=TX.stat(); key=('current',st.st_mtime_ns,st.st_size,len(res))
     hit=_REMARKS_CACHE.get('v')
-    if hit and hit[0]==key: return hit[1],hit[2]
+    if hit and hit[0]==key: return hit[1]
     if tx is None: tx=pd.read_csv(TX,low_memory=False)
     out=vr.build_remarks(res,tx); summ=vr.summarize(out)
-    _REMARKS_CACHE['v']=(key,out,summ)
-    return out,summ
+    entry={'out':out,'summ':summ,'breakdown':vr.variance_breakdown(out,res,vr.masked_share(tx))}
+    _REMARKS_CACHE['v']=(key,entry)
+    return entry
+
+def _remarks_for(period_key):
+    """(remarks frame, summary) for the current workspace or a saved month."""
+    e=_remarks_entry(period_key)
+    return e['out'],e['summ']
+
+@router.get('/variance-breakdown')
+def variance_breakdown(period_key:str|None=Query(None)):
+    """The month's variance split into repeats, unexplained, AEPS incentive, rate and excess, in transactions and
+    rupees and per transaction type, plus the data still needed. Same rules for every month; not published SBI rules."""
+    return _remarks_entry(period_key)['breakdown']
 
 @router.get('/variance-remarks')
 def variance_remarks(reason:str|None=None, search:str|None=None, offset:int=0, limit:int=100, period_key:str|None=Query(None)):
@@ -692,6 +705,34 @@ def variance_remarks(reason:str|None=None, search:str|None=None, offset:int=0, l
     total=len(out); offset=max(0,offset); limit=max(1,min(limit,500))
     return {'summary':summ,'total':total,'offset':offset,'limit':limit,'rows':rec(out.iloc[offset:offset+limit]),
             'note':'Probable reasons derived from patterns in the transaction file. They are not published SBI rules; the paid-transaction reference list from the bank is needed to confirm the unexplained part.'}
+
+_TREND_CACHE={}
+
+@router.get('/variance-trend')
+def variance_trend():
+    """Month-by-month variance and claim totals for every saved month that has a stored result and source file."""
+    from app.api import reconciliation_history as rh
+    from app.services import period_view
+    rows=[]
+    for item in rh.list_reconciliation_history().get('periods',[]):
+        pk=item.get('period_key')
+        if not pk or item.get('legacy_audit_summary_only') or not item.get('restorable'): continue
+        try:
+            ver=period_view.version(pk)
+        except Exception:
+            continue
+        hit=_TREND_CACHE.get(pk)
+        if hit and hit[0]==ver:
+            summ=hit[1]
+        else:
+            try:
+                _,summ=_remarks_for(pk)
+            except HTTPException:
+                continue
+            _TREND_CACHE[pk]=(ver,summ)
+        rows.append({'period_key':pk,'period_label':item.get('period_label') or pk,**summ['claim'],'groups_with_reason':summ['groups']})
+    rows.sort(key=lambda r:str(r['period_key']))
+    return {'months':rows,'note':'Same rules for every month. Strong = no known reason; weak = looks like repeat transactions (SBI policy needed). Not published SBI rules.'}
 
 @router.get('/transactions')
 def transactions(limit:int=500):
@@ -801,7 +842,9 @@ def export(format:str=Query('xlsx',pattern='^(xlsx|csv)$')):
         from app.services.exception_actions import exception_action_list
         exception_action_list(r).to_excel(w,index=False,sheet_name='Bank_Followup')
         try:
+            from app.services import variance_remarks as _vr
             _rem,_=_remarks_for(None); _rem.to_excel(w,index=False,sheet_name='Variance_Remarks')
+            _vr.claim_table(_rem).to_excel(w,index=False,sheet_name='SBI_Claim')
         except Exception:
             logger.exception('Variance remarks sheet skipped')
         if RM.exists(): pd.read_csv(RM).to_excel(w,index=False,sheet_name='Rate_Master_Used')

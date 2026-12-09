@@ -388,8 +388,12 @@ def save_month_files(actor: str | None, metadata: dict) -> dict:
         from app.api.reconciliation_history import _period_key
         from app.api.reconciliation import TX
         from app.services import period_store
-        key, label = _period_key(metadata, _P(TX))
-        return period_store.save_period_if_changed(key, label, actor)
+        from app.services.upload_metadata import load_metadata
+        with period_store.WORKSPACE_LOCK:
+            # Read the month again now: the sync may have started before a newer upload replaced the files, and the month
+            # must come from the files that are actually zipped (period_store also refuses a mixed bundle).
+            key, label = _period_key(load_metadata(), _P(TX))
+            return period_store.save_period_if_changed(key, label, actor)
     except Exception as exc:                               # e.g. month cannot be determined yet: nothing is saved, nothing breaks
         detail = getattr(exc, "detail", None) or f"{type(exc).__name__}: {exc}"
         return {"saved": False, "reason": str(detail)[:200]}

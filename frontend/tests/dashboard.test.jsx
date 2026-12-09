@@ -161,12 +161,20 @@ describe("dashboard", () => {
     expect(text()).not.toMatch(/Upload and validate|unavailable/i);
   });
 
+  it("the Dashboard does not show the variance breakdown card", async () => {
+    const calls = await boot({ withData: true });
+    await runReconciliation();
+    await until(() => /BC net payable/.test(document.body.textContent), "the dashboard KPIs");
+    expect(text()).not.toMatch(/Why expected and actual commission differ|VARIANCE BREAKDOWN/i);
+    expect(calls.queries.some((q) => /variance-breakdown/.test(q))).toBe(false);
+  });
+
   it("the Exception Center explains each variance with a remark and says it is not an SBI rule", async () => {
     const calls = await boot({ withData: true });
     await runReconciliation();
     await navTo("Exception Center");
     await until(() => /Why commission differs/.test(document.body.textContent), "the variance remarks panel");
-    await until(() => /probable repeats/.test(document.body.textContent), "a remark row");
+    await until(() => /are repeats/.test(document.body.textContent), "a remark row");
     expect(text()).toMatch(/not published SBI rules/);
     expect(calls.queries.some((q) => /variance-remarks\?/.test(q))).toBe(true);
   });

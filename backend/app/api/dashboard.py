@@ -848,6 +848,8 @@ def _summary_uncached():
     # or missing variance is an exception, not a reason to remove the group.
     _cc, exact_mask, mismatch_mask, missing_bc_mask, missing_var_mask, _rb, _cv = _count_control_masks(r)
     count_rows = r[_cc].copy()
+    if 'repeat_transactions' not in count_rows.columns:
+        count_rows['repeat_transactions'] = 0   # results saved before the repeat rule
     count_rows['report_base_num'] = _rb.loc[count_rows.index]
     count_rows['count_variance_num'] = _cv.loc[count_rows.index]
     count_rows['is_exact_count_match'] = exact_mask.loc[count_rows.index]
@@ -868,13 +870,16 @@ def _summary_uncached():
             comparable_groups=('report_base_num', lambda x: int(x.notna().sum())),
             mismatch_groups=('is_count_mismatch', 'sum'),
             missing_bc_groups=('report_base_num', lambda x: int(x.isna().sum())),
+            repeat_transactions=('repeat_transactions', lambda x: pd.to_numeric(x, errors='coerce').fillna(0).sum()),
         ).reset_index()
-        g['count_difference']=g['successful_transactions']-g['bc_report_transactions']
+        # Repeats are not payable by SBI (repeat_rule.py): the bank count is compared with successful - repeats.
+        g['count_difference']=g['successful_transactions']-g['repeat_transactions']-g['bc_report_transactions']
         for _, row in g.sort_values('count_difference', key=lambda x: x.abs(), ascending=False).head(15).iterrows():
             type_control.append({
                 'transaction_type': None if pd.isna(row['transaction_type']) else str(row['transaction_type']),
                 'successful_transactions': int(row['successful_transactions']),
                 'bc_report_transactions': None if pd.isna(row['bc_report_transactions']) else round(float(row['bc_report_transactions']),2),
+                'repeat_transactions': int(row['repeat_transactions']),
                 'count_difference': None if pd.isna(row['count_difference']) else round(float(row['count_difference']),2),
                 'comparable_groups': int(row['comparable_groups']),
                 'mismatch_groups': int(row['mismatch_groups']),
