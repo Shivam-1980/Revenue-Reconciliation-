@@ -33,7 +33,8 @@ set_env() {
 
 # Image tag for this code: the git commit, else the date and time.
 code_tag() {
-  if git rev-parse --short HEAD >/dev/null 2>&1; then git rev-parse --short HEAD
+  # safe.directory: the script runs with sudo while the folder may belong to another user (git refuses that otherwise).
+  if git -c safe.directory="$ROOT" rev-parse --short HEAD >/dev/null 2>&1; then git -c safe.directory="$ROOT" rev-parse --short HEAD
   else date +%Y%m%d%H%M; fi
 }
 

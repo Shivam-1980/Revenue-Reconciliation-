@@ -18,7 +18,7 @@ OLD=$(get_env EKO_IMAGE_TAG); OLD=${OLD:-latest}
 
 if [ "$PULL" -eq 1 ] && [ -d .git ]; then
   say "Getting the new version (git pull)"
-  git pull --ff-only || die "git pull failed (local changes on the server?). Nothing was changed."
+  git -c safe.directory="$ROOT" pull --ff-only || die "git pull failed (local changes on the server?). Nothing was changed."
 fi
 NEW=$(code_tag)
 if [ "$NEW" = "$OLD" ] && docker image inspect "eko-recon-api:$NEW" >/dev/null 2>&1; then

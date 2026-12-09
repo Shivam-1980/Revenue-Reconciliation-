@@ -161,7 +161,7 @@ if [ "$SKIP_NGINX" -eq 0 ]; then
   # shellcheck disable=SC2086
   curl -fsS $R -o /dev/null "https://$DOMAIN/ready" && echo "ready: OK" || warn "https://$DOMAIN/ready did not answer"
   # shellcheck disable=SC2086
-  code=$(curl -s $R -o /dev/null -w '%{http_code}' "https://$DOMAIN/docs"); [ "$code" = 404 ] && echo "API documentation closed: OK" || warn "/docs answered $code (expected 404)"
+  code=$(curl -s $R -o /dev/null -w '%{http_code}' "https://$DOMAIN/docs" || true); [ "$code" = 404 ] && echo "API documentation closed: OK" || warn "/docs answered $code (expected 404)"
 fi
 
 say "Done. Open https://$DOMAIN and sign in."

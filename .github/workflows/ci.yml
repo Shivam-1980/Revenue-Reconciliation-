@@ -91,7 +91,9 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$DOMAIN" -addext "subjectAltName=DNS:$DOMAIN" -keyout /tmp/ci-key.pem -out /tmp/ci-cert.pem
           sudo systemctl start nginx
       - name: deploy/install.sh (secrets, build, start, nginx site)
-        run: sudo sh deploy/install.sh --domain "$DOMAIN" --ssl-cert /tmp/ci-cert.pem --ssl-key /tmp/ci-key.pem --skip-admin
+        run: |
+          set -o pipefail
+          sudo sh deploy/install.sh --domain "$DOMAIN" --ssl-cert /tmp/ci-cert.pem --ssl-key /tmp/ci-key.pem --skip-admin 2>&1 | tee /tmp/deploy.log
       - name: The installer kept the secrets private and filled every value
         run: |
           test "$(sudo stat -c %a .env)" = 600
@@ -113,17 +115,19 @@ jobs:
         run: |
           OLD=$(sudo sed -n 's/^EKO_IMAGE_TAG=//p' .env)
           git -c user.name=ci -c user.email=ci@ci.test commit -q --allow-empty -m "ci: next version"
-          sudo sh deploy/update.sh --no-pull
+          set -o pipefail
+          sudo sh deploy/update.sh --no-pull 2>&1 | tee -a /tmp/deploy.log
           NEW=$(sudo sed -n 's/^EKO_IMAGE_TAG=//p' .env); test "$NEW" != "$OLD"
-          sudo sh deploy/rollback.sh
+          sudo sh deploy/rollback.sh 2>&1 | tee -a /tmp/deploy.log
           test "$(sudo sed -n 's/^EKO_IMAGE_TAG=//p' .env)" = "$OLD"
           curl -fsS --resolve $DOMAIN:443:127.0.0.1 --cacert /tmp/ci-cert.pem "https://$DOMAIN/ready"
           sudo docker compose exec -T api sh -c 'ls /backups/*.ekobak' && echo "backup made before the update: OK"
       - name: Show container and nginx logs when something failed
         if: failure()
         run: |
-          sudo docker compose ps | tail -12
-          sudo nginx -T 2>&1 | tail -60
+          echo "::error title=Deploy script output::$(tail -n 45 /tmp/deploy.log 2>/dev/null | cut -c1-200 | paste -sd'|' - | cut -c1-6000)"
+          sudo docker compose ps 2>&1 | tail -12 || true
+          sudo nginx -T 2>&1 | tail -60 || true
           echo "::error title=Container logs::$(sudo docker compose logs --no-color --tail 25 2>&1 | cut -c1-220 | paste -sd'|' - | cut -c1-6000)"
       - name: Stop the stack
         if: always()
