@@ -72,7 +72,7 @@ else
   set_env EKO_ENCRYPTION_KEY "$(openssl rand -hex 48)"
   warn "SAVE A COPY of EKO_ENCRYPTION_KEY from $ROOT/.env somewhere safe (password manager). Without it the saved months and backups cannot be opened."
 fi
-grep -q 'REPLACE_' .env && die ".env still has REPLACE_ values; fill them in (see .env.production.example)"
+grep -q '^[A-Z_]*=REPLACE_' .env && die ".env still has REPLACE_ values; fill them in (see .env.production.example)"
 PORT=$(get_env WEB_PORT); PORT=${PORT:-8080}
 
 # Port free? (only matters when our own web container is not the one using it)

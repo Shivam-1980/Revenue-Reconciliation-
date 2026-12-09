@@ -97,7 +97,7 @@ jobs:
       - name: The installer kept the secrets private and filled every value
         run: |
           test "$(sudo stat -c %a .env)" = 600
-          test "$(sudo grep -c REPLACE_ .env)" = 0
+          test "$(sudo grep -c "^[A-Z_]*=REPLACE_" .env)" = 0
           sudo grep -q "^PUBLIC_URL=https://$DOMAIN$" .env
       - name: First administrator, sign-in over https through the host nginx
         run: |
