@@ -59,3 +59,7 @@ __pycache__/
 .DS_Store
 Thumbs.db
 ~$*
+
+# deploy/update.sh and rollback.sh bookkeeping (server only)
+.eko_previous_tag
+.env.tmp.*

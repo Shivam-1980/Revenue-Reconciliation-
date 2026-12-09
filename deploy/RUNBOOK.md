@@ -12,27 +12,50 @@ Browser --https--> host nginx (TLS) --> web container (nginx: dashboard + /api p
                                             '--> backup (daily encrypted backup, optional copy off the server)
 ```
 
-> **Tested on a real Linux runner, not yet on your server.** The machine used to prepare these files has neither Docker nor Linux, but
-> every push runs GitHub Actions (`.github/workflows/ci.yml`) on Ubuntu: the backend tests on Python 3.12, the frontend tests and build,
-> `pip-audit` and `npm audit`, a build of both Docker images, and a start of the whole compose stack (database, api, worker, backup,
-> web) with a request through nginx. That proves the images build and the stack starts. It does not test your domain, TLS,
-> Google sign-in, real data volume or backups off the server: do the first deployment on a test server and run section 7 (checks)
-> before using it for real.
+> **Tested on a real Linux runner, not yet on your server.** Every push runs GitHub Actions (`.github/workflows/ci.yml`) on Ubuntu:
+> backend tests, frontend tests and build, `pip-audit`/`npm audit`, both Docker images, and then the server path itself:
+> nginx installed on the host, `deploy/install.sh` with a test certificate, first administrator, sign-in over https through the
+> host nginx, `deploy/update.sh` to a new version and `deploy/rollback.sh` back. It does not test your real domain, Let's Encrypt,
+> Google sign-in or copying backups off the server: run section 7 (checks) after the first start.
 
-## 1. One-time server preparation
-1. Docker Engine + the compose plugin, and nginx, are installed (you have these).
-2. Copy the project folder to the server, for example `/srv/eko/`.
-3. `cp .env.production.example .env && chmod 600 .env`, then fill in every `REPLACE_...` value
-   (`openssl rand -base64 48` makes a good secret; for `POSTGRES_PASSWORD` use `openssl rand -hex 32`). `POSTGRES_PASSWORD` and `PUBLIC_URL` are mandatory: compose refuses to start without them. **Save a copy of `EKO_ENCRYPTION_KEY` somewhere else.**
-4. nginx on the server: copy `deploy/nginx/host-nginx-site.conf`, replace the domain, get a certificate
-   (`certbot --nginx -d your.domain`), then `nginx -t && systemctl reload nginx`.
+## 1. Install (one command)
+Needs: Linux server with Docker Engine + compose plugin, nginx, `git`, `openssl`, `curl`; for a free certificate also `certbot`
+(`sudo apt install certbot`). The domain must already point to the server and ports 80 and 443 must be open.
 
-## 2. Start
 ```bash
-docker compose up -d --build
-docker compose ps                      # api should become "healthy" after about a minute
-curl -fsS http://127.0.0.1:8080/ready  # {"status":"ready",...}
+sudo git clone https://github.com/Shivam-1980/Revenue-Reconciliation-.git /srv/eko && cd /srv/eko
+sudo sh deploy/install.sh --domain recon.yourcompany.com --admin-email you@yourcompany.com --certbot-email you@yourcompany.com
 ```
+The script:
+1. checks Docker, compose, nginx, openssl and curl;
+2. creates `.env` (mode 600) with new random secrets, only if there is no `.env` yet. **Save a copy of `EKO_ENCRYPTION_KEY`
+   outside the server**: without it the saved months and backups cannot be opened;
+3. builds both images (tagged with the git commit, for roll-back) and starts database, api, worker, backup and web
+   (web only on `127.0.0.1:8080`; `--port 8090` when 8080 is taken);
+4. writes the nginx site `/etc/nginx/conf.d/eko-<domain>.conf` (or `sites-available` + link), gets a Let's Encrypt certificate
+   with certbot (running it accepts Let's Encrypt's terms) or uses yours (`--ssl-cert FILE --ssl-key FILE`), tests with
+   `nginx -t` and reloads. If nginx rejects it, the previous site file is put back. Other sites on the server are not touched
+   (no `default_server`; `deploy/nginx/host-nginx-catch-all.conf` is optional);
+5. creates the first administrator (asks for a password, minimum 14 characters; skipped when users exist);
+6. checks `https://<domain>/health`, `/ready` and that `/docs` is closed.
+
+Running it again is safe: `.env`, data and users are kept.
+
+**Moving the saved months from the old PC?** Leave out `--admin-email` on the first run, restore the backup (section 5; it brings the
+old users with it), and use the key from the old PC as `EKO_ENCRYPTION_KEY` in `.env` before that restore.
+
+By hand instead of the script: `cp .env.production.example .env && chmod 600 .env`, fill every `REPLACE_...`
+(`openssl rand -hex 32`), `docker compose up -d --build`, then put `deploy/nginx/host-nginx-site.conf` into nginx with your domain
+and port (instructions at the top of that file).
+
+## 2. Update and roll back
+```bash
+sudo sh deploy/update.sh      # git pull, database backup, build the new version, restart, check
+sudo sh deploy/rollback.sh    # back to the version that ran before (images are kept, nothing is rebuilt)
+```
+Data volumes are never touched. `docker images eko-recon-api` lists the versions on the server; `deploy/rollback.sh <tag>` goes to a
+specific one. If a newer version changed saved data in a way the old one cannot read, restore the backup that `update.sh` made
+(section 6, "Restore").
 
 ## 3. First administrator and users
 ```bash
@@ -60,8 +83,8 @@ docker compose run --rm api python backup_database.py restore /backups/eko_backu
 | Task | Command |
 |---|---|
 | Logs (one JSON line per event) | `docker compose logs -f api` |
-| Update to a new release | copy the new files, `docker compose up -d --build` (data volumes are kept) |
-| Roll back | set `EKO_IMAGE_TAG` to the old tag (build with a tag first), `docker compose up -d` |
+| Update to a new release | `sudo sh deploy/update.sh` (section 2) |
+| Roll back | `sudo sh deploy/rollback.sh` (section 2) |
 | Backup now | `docker compose run --rm api python backup_database.py create` |
 | Restore | `docker compose run --rm api python backup_database.py restore <file> [--force]` |
 | Stop everything | `docker compose down` (add `-v` ONLY to delete all data) |
@@ -95,10 +118,10 @@ To handle more organisations or more users, add stacks (section 8) rather than a
 * **No organisation separation inside one stack** (see section 8). The hosted multi-organisation workflow still accepts normalized CSV only.
 * The in-memory rate limiter is per process (fine with one api process).
 * The calculation of a month still runs inside the api request (not through the job queue); nginx allows 300 seconds for it.
-* Docker images were not built on the preparation machine (see the note at the top).
+* Docker images are built by CI and on your server, not on the Windows machine used for development.
 
 
-## 8. Network trust, real client addresses and known TODOs
+## 11. Network trust, real client addresses and known TODOs
 - **Client address chain.** Host nginx sets `X-Real-IP` and `X-Forwarded-For` to `$remote_addr` (overwrite, never append). The web
   container trusts `X-Real-IP` only from the fixed compose subnet `172.31.250.0/24` (`set_real_ip_from` in `deploy/nginx/web/default.conf`),
   so rate limits are per visitor. uvicorn trusts `X-Forwarded-*` only from the web container (`EKO_FORWARDED_ALLOW_IPS`, default

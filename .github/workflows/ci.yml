@@ -77,38 +77,54 @@ jobs:
           docker compose config -q
 
   docker-smoke:
+    # The real server path: nginx on the host + deploy/install.sh, then sign-in over https, update.sh and rollback.sh.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     needs: [docker-images]
+    env:
+      DOMAIN: recon.ci.test
     steps:
       - uses: actions/checkout@v4
-      - name: Start the whole stack (database, api, worker, backup, web) with throw-away secrets
+      - name: Server like yours - nginx on the host, a test certificate
         run: |
-          cp .env.production.example .env
-          sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 16)/" .env
-          sed -i "s/^PLATFORM_SESSION_SECRET=.*/PLATFORM_SESSION_SECRET=$(openssl rand -hex 32)/" .env
-          sed -i "s/^PLATFORM_TOKEN_SECRET=.*/PLATFORM_TOKEN_SECRET=$(openssl rand -hex 32)/" .env
-          sed -i "s/^EKO_ENCRYPTION_KEY=.*/EKO_ENCRYPTION_KEY=$(openssl rand -hex 32)/" .env
-          docker compose up -d --build
-      - name: Wait for the api to report ready
+          sudo apt-get update -qq && sudo apt-get install -y -qq nginx
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$DOMAIN" -addext "subjectAltName=DNS:$DOMAIN" -keyout /tmp/ci-key.pem -out /tmp/ci-cert.pem
+          sudo systemctl start nginx
+      - name: deploy/install.sh (secrets, build, start, nginx site)
+        run: sudo sh deploy/install.sh --domain "$DOMAIN" --ssl-cert /tmp/ci-cert.pem --ssl-key /tmp/ci-key.pem --skip-admin
+      - name: The installer kept the secrets private and filled every value
         run: |
-          for i in $(seq 1 60); do
-            state=$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q api)" 2>/dev/null || echo none)
-            echo "api health: $state"
-            [ "$state" = healthy ] && exit 0
-            sleep 5
-          done
-          exit 1
-      - name: The web page and the API answer through nginx
+          test "$(sudo stat -c %a .env)" = 600
+          test "$(sudo grep -c REPLACE_ .env)" = 0
+          sudo grep -q "^PUBLIC_URL=https://$DOMAIN$" .env
+      - name: First administrator, sign-in over https through the host nginx
         run: |
-          curl -fsS -o /dev/null http://127.0.0.1:8080/ && echo "web page: OK"
-          # Hosted mode refuses plain http ("HTTPS is required"); a real TLS proxy sends this header, so the test does too.
-          curl -fsS -H "X-Forwarded-Proto: https" http://127.0.0.1:8080/api/auth/session
-      - name: Show container logs when something failed
+          PW=$(openssl rand -hex 16)
+          printf '%s\n%s\n' "$PW" "$PW" | sudo docker compose run --rm -T api python create_platform_admin.py --email admin@ci.test --role super_admin
+          R="--resolve $DOMAIN:443:127.0.0.1 --cacert /tmp/ci-cert.pem"
+          curl -fsS $R "https://$DOMAIN/health"
+          curl -fsS $R -o /dev/null "https://$DOMAIN/" && echo "dashboard page: OK"
+          test "$(curl -s $R -o /dev/null -w '%{http_code}' "https://$DOMAIN/docs")" = 404
+          test "$(curl -s $R -o /dev/null -w '%{http_code}' "https://$DOMAIN/api/dashboard/summary")" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $DOMAIN" http://127.0.0.1/)" = 308
+          curl -fsS $R -c /tmp/jar -H "Content-Type: application/json" -d "{\"email\":\"admin@ci.test\",\"password\":\"$PW\"}" "https://$DOMAIN/api/auth/login" -o /dev/null
+          curl -fsS $R -b /tmp/jar "https://$DOMAIN/api/auth/session" | grep -q admin@ci.test && echo "signed in over https: OK"
+      - name: deploy/update.sh to a new version, then deploy/rollback.sh
+        run: |
+          OLD=$(sudo sed -n 's/^EKO_IMAGE_TAG=//p' .env)
+          git -c user.name=ci -c user.email=ci@ci.test commit -q --allow-empty -m "ci: next version"
+          sudo sh deploy/update.sh --no-pull
+          NEW=$(sudo sed -n 's/^EKO_IMAGE_TAG=//p' .env); test "$NEW" != "$OLD"
+          sudo sh deploy/rollback.sh
+          test "$(sudo sed -n 's/^EKO_IMAGE_TAG=//p' .env)" = "$OLD"
+          curl -fsS --resolve $DOMAIN:443:127.0.0.1 --cacert /tmp/ci-cert.pem "https://$DOMAIN/ready"
+          sudo docker compose exec -T api sh -c 'ls /backups/*.ekobak' && echo "backup made before the update: OK"
+      - name: Show container and nginx logs when something failed
         if: failure()
         run: |
-          docker compose ps | tail -12
-          echo "::error title=Container logs::$(docker compose logs --no-color --tail 25 2>&1 | cut -c1-220 | paste -sd'|' - | cut -c1-6000)"
+          sudo docker compose ps | tail -12
+          sudo nginx -T 2>&1 | tail -60
+          echo "::error title=Container logs::$(sudo docker compose logs --no-color --tail 25 2>&1 | cut -c1-220 | paste -sd'|' - | cut -c1-6000)"
       - name: Stop the stack
         if: always()
-        run: docker compose down -v
+        run: sudo docker compose down -v
