@@ -72,3 +72,51 @@ def test_repeats_are_per_csp_and_type_and_the_earliest_leads():
     g = repeat_day_groups(tx)
     assert g["repeat"].tolist() == [True, False, False]
     assert g["day_amount"].iloc[2] == 3000 and pd.isna(g["day_amount"].iloc[1])
+
+
+# ---- Daily / Period analysis uses the same rule ---------------------------------------------------------------------
+from app.services.time_reconciliation import time_reconciliation  # noqa: E402
+
+
+def _daily_tx(rows):
+    tx = _tx(rows)
+    tx["status"] = "Success"
+    tx["transaction_id"] = [f"T{i}" for i in range(len(tx))]
+    return tx
+
+
+def test_daily_view_counts_repeats_and_matches_the_monthly_expected():
+    rows = [("1A851111", 1000, "2026-10-05 10:00:00", "XXXXXX10001"),
+            ("1A851111", 2000, "2026-10-05 15:00:00", "XXXXXX10001"),
+            ("1A851111", 1000, "2026-10-06 10:00:00", "XXXXXX10001"),
+            ("1A851111", 500, "2026-10-05 11:00:00", "XXXXXX20002")]
+    cm = pd.DataFrame([{"csp_id": "1A851111", "transaction_type": T, "actual_commission": 0, "report_base": 3}])
+    monthly = _line(reconcile_transactions(_tx(rows), cm, rate_rules=RULES))
+    day = time_reconciliation(_daily_tx(rows), cm, RULES, grain="day").set_index("period")
+    assert day.loc["2026-10-05", "successful_transactions"] == 3 and day.loc["2026-10-05", "repeat_transactions"] == 1
+    assert day.loc["2026-10-05", "payable_transactions"] == 2 and day.loc["2026-10-06", "repeat_transactions"] == 0
+    month = time_reconciliation(_daily_tx(rows), cm, RULES, grain="month").iloc[0]
+    assert month.repeat_transactions == 1 and month.payable_transactions == 3
+    assert abs(float(month.expected_commission) - float(monthly.expected_commission)) < 0.005
+    assert abs(float(day.expected_commission.sum()) - float(monthly.expected_commission)) < 0.005
+
+
+def test_daily_view_pays_one_by_one_when_the_combined_amount_has_no_rule():
+    rows = [("1A851111", 30000, "2026-10-05 10:00:00", "XXXXXX10001"),
+            ("1A851111", 30000, "2026-10-05 12:00:00", "XXXXXX10001")]
+    cm = pd.DataFrame([{"csp_id": "1A851111", "transaction_type": T, "actual_commission": 0, "report_base": 2}])
+    month = time_reconciliation(_daily_tx(rows), cm, RULES, grain="month").iloc[0]
+    assert month.repeat_transactions == 0 and month.payable_transactions == 2
+    assert abs(float(month.expected_commission) - 2 * float(_price(30000).expected_commission)) < 0.005
+
+
+def test_daily_view_takes_csp_geography_like_the_monthly_run():
+    from app.api.reconciliation import _with_geography
+    tx = _daily_tx([("1A851111", 1000, "2026-10-05 10:00:00", "XXXXXX10001")]).drop(columns="channel")
+    cm = pd.DataFrame([{"csp_id": "1A851111", "transaction_type": T, "actual_commission": 0, "report_base": 1}])
+    without = time_reconciliation(tx, cm, RULES, grain="month").iloc[0]
+    assert without.settlement_coverage_pct < 100                        # no Rural/Urban: the rate cannot be chosen
+    geo = pd.DataFrame([{"csp_id": "1a851111 ", "channel": "Semi Urban"}])
+    priced = time_reconciliation(_with_geography(tx, cm, geo), cm, RULES, grain="month").iloc[0]
+    assert priced.settlement_coverage_pct == 100
+    assert abs(float(priced.expected_commission) - float(_price(1000).expected_commission)) < 0.005

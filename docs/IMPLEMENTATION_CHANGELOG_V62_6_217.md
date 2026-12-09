@@ -43,5 +43,9 @@ Based on V62.6.216. **No calculation, rule or screen logic changed.** The August
 - Dashboard: the Variance Breakdown card was removed; a saved month is no longer opened automatically on start; "probable repeat" is called "repeat" everywhere.
 - Saved months: a month is not stored if the workspace changed during the save, if the transaction file is for another month, or if the transaction and BC files come from different uploads.
 - Re-run results with the repeat rule: August 2026 99.08 % (gap Rs 33,229), September 2026 98.77 % (Rs 43,532), October 2026 98.50 % (Rs 56,618).
-- Not changed: the Daily/Period analysis does not apply the repeat rule yet.
+- Daily/Period analysis now applies the same repeat rule (new columns Repeats and Payable). It also attaches the CSP
+  Rural/Urban geography and the bank-proven e-KYC account opening like the monthly run; before, it could price only a few
+  transactions (Oct 2026: 128 of 317,920). Its month total now equals the monthly reconciliation's expected commission
+  (Sep and Oct 2026 exactly; Aug 2026 differs by Rs 1,284 for 95 Customer Enroll for SSS transactions, which the monthly
+  run reports in the PMJJBY/PMSBY supplemental control instead).
 - Tests: `backend/tests/test_repeat_rule.py`, `backend/tests/test_variance_remarks.py`, saved-month guards in `backend/tests/test_v626211_saved_months.py`.

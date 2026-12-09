@@ -83,6 +83,13 @@ def source_frame(period_key: str, kind: str, clean=None, *, as_text=True, cleane
     return df
 
 
+def geography_frame(period_key: str):
+    """The month's uploaded CSP geography master (csp_id, channel), or None when the month had none."""
+    e = _entry(period_key)
+    data = e["files"].get("csp_geography/latest_csp_geography.csv")
+    return pd.read_csv(io.BytesIO(data)) if data else None
+
+
 def processing_snapshot(period_key: str) -> dict:
     e = _entry(period_key)
     if "snapshot" not in e:

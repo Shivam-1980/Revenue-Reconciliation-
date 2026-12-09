@@ -89,10 +89,15 @@ def _compute_result():
     rules=pd.read_csv(RM,low_memory=False) if RM.exists() else None
     tx=load_successful_transactions(TX)
     cm=pd.read_csv(CM,low_memory=False)
+    tx=_with_geography(tx,cm,pd.read_csv(GEO) if GEO.exists() else None)
+    return _finish_result(tx,cm,rules)
+
+def _with_geography(tx,cm,geo=None):
+    """Attach each CSP's Rural/Urban channel (from the CSP geography master, else the BC commission sheet) to the
+    transactions. SBI rates differ by geography, so a transaction without it cannot be priced."""
     if 'channel' not in tx.columns:
-        geo=None
-        if GEO.exists():
-            geo=pd.read_csv(GEO)
+        if geo is not None:
+            geo=geo.copy()
         elif 'channel' in cm.columns:
             geo=cm[['csp_id','channel']].copy()
         if geo is not None and 'channel' in geo.columns:
@@ -111,6 +116,9 @@ def _compute_result():
             geo=geo.drop_duplicates('csp_id')
             tx['csp_id']=tx['csp_id'].astype('string').str.strip().str.upper()
             tx=tx.merge(geo,on='csp_id',how='left')
+    return tx
+
+def _finish_result(tx,cm,rules):
     # Supplemental CSP-wise controls are period-bound. A bundled historical
     # supplement must never leak into a different uploaded month.
     transaction_months = _transaction_months_from_transactions(tx)
@@ -648,10 +656,12 @@ def time_view(grain:str='day', start_date:str|None=None, end_date:str|None=None,
             raise HTTPException(404,'No saved upload exists for this month.')
         except ValueError as exc:
             raise HTTPException(409,str(exc))
+        tx=_with_geography(tx.copy(),cm,period_view.geography_frame(period_key))
         return rec(time_reconciliation(tx,cm,pd.read_csv(RM,low_memory=False),grain=grain,cache_key=key,commission_date_granularity=gran,start_date=start_date,end_date=end_date,csp_id=csp_id,transaction_type=transaction_type))
     _require_sources()
     if not RM.exists(): raise HTTPException(400,'Upload and validate the approved rate/slab master first.')
     tx=pd.read_csv(TX,low_memory=False); cm=pd.read_csv(CM,low_memory=False); rules=pd.read_csv(RM,low_memory=False)
+    tx=_with_geography(tx,cm,pd.read_csv(GEO) if GEO.exists() else None)
     sig=_signature(); import hashlib, json; key=hashlib.sha256(json.dumps({**sig,'grain':grain,'start_date':start_date,'end_date':end_date,'csp_id':csp_id,'transaction_type':transaction_type},sort_keys=True).encode()).hexdigest()[:20]
     meta=load_metadata(); gran=(meta.get('commission') or {}).get('date_granularity') or 'date'
     return rec(time_reconciliation(tx,cm,rules,grain=grain,cache_key=key,commission_date_granularity=gran,start_date=start_date,end_date=end_date,csp_id=csp_id,transaction_type=transaction_type))
@@ -862,10 +872,10 @@ def export(format:str=Query('xlsx',pattern='^(xlsx|csv)$')):
             pd.DataFrame([{'error':'Rural commission sheet unavailable; see server log.'}]).to_excel(w,index=False,sheet_name='Rural_Commission_Control')
 
         if RM.exists():
-            try: time_reconciliation(pd.read_csv(TX,low_memory=False),pd.read_csv(CM,low_memory=False),pd.read_csv(RM,low_memory=False),'day',commission_date_granularity=(meta.get('commission') or {}).get('date_granularity') or 'date').to_excel(w,index=False,sheet_name='Daily_Reconciliation')
+            try: time_reconciliation(_with_geography(pd.read_csv(TX,low_memory=False),pd.read_csv(CM,low_memory=False),pd.read_csv(GEO) if GEO.exists() else None),pd.read_csv(CM,low_memory=False),pd.read_csv(RM,low_memory=False),'day',commission_date_granularity=(meta.get('commission') or {}).get('date_granularity') or 'date').to_excel(w,index=False,sheet_name='Daily_Reconciliation')
             except Exception as e:
                 logger.exception('Export: daily sheet failed'); pd.DataFrame([{'error':'Daily reconciliation unavailable; see server log.'}]).to_excel(w,index=False,sheet_name='Daily_Reconciliation')
-            try: time_reconciliation(pd.read_csv(TX,low_memory=False),pd.read_csv(CM,low_memory=False),pd.read_csv(RM,low_memory=False),'month',commission_date_granularity=(meta.get('commission') or {}).get('date_granularity') or 'date').to_excel(w,index=False,sheet_name='Monthly_Reconciliation')
+            try: time_reconciliation(_with_geography(pd.read_csv(TX,low_memory=False),pd.read_csv(CM,low_memory=False),pd.read_csv(GEO) if GEO.exists() else None),pd.read_csv(CM,low_memory=False),pd.read_csv(RM,low_memory=False),'month',commission_date_granularity=(meta.get('commission') or {}).get('date_granularity') or 'date').to_excel(w,index=False,sheet_name='Monthly_Reconciliation')
             except Exception as e:
                 logger.exception('Export: monthly sheet failed'); pd.DataFrame([{'error':'Monthly reconciliation unavailable; see server log.'}]).to_excel(w,index=False,sheet_name='Monthly_Reconciliation')
         source_controls=[]
