@@ -508,7 +508,8 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
     if (exporting) return;
     setExporting(true);
     try {
-      const r = await fetch(`${API_BASE}/api/reconciliation/export?format=xlsx`);
+      const savedMonth = viewingHistory && selectedHistory && selectedHistory !== "current";
+      const r = await fetch(savedMonth ? `${API_BASE}/api/reconciliation/history/${encodeURIComponent(selectedHistory)}/export` : `${API_BASE}/api/reconciliation/export?format=xlsx`);
       if (!r.ok) {
         const d = await r.json().catch(() => ({}));
         throw new Error(d?.detail || "Upload and validate all three source files, then run reconciliation first.");
@@ -516,7 +517,7 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
       const blob = await r.blob();
       if (!blob.size) throw new Error("The backend returned an empty report.");
       const url = URL.createObjectURL(blob); const a = document.createElement("a");
-      a.href = url; a.download = "revenue_reconciliation_audit_report.xlsx"; document.body.appendChild(a); a.click(); a.remove();
+      a.href = url; a.download = savedMonth ? `revenue_reconciliation_${selectedHistory}.xlsx` : "revenue_reconciliation_audit_report.xlsx"; document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) { alert(friendlyApiError(e, "export the report")); }
     finally { setExporting(false); }
@@ -848,7 +849,7 @@ function ReconciliationView({matmCommission,passbookCommission,historicalWomenCs
   return <div className="rr-dashboard">
     <div className="rr-filterbar">
       <div className="rr-filter-left">
-        <div className="rr-search"><Search size={16}/><input autoComplete="off" placeholder="Search CSP, transaction type or exception" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<button onClick={()=>setSearch('')}><X size={14}/></button>}</div>
+        <div className="rr-search"><Search size={16}/><input autoComplete="off" placeholder="Search CSP or transaction type" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<button onClick={()=>setSearch('')}><X size={14}/></button>}</div>
         <span className={`rr-health ${healthTone}`}><i/> {health}</span>
       </div>
       <div className="rr-filter-right">

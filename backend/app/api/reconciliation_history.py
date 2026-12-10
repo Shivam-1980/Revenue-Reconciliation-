@@ -378,3 +378,61 @@ def get_reconciliation_history(period_key: str):
         if legacy is not None:
             return legacy
         raise
+
+
+_FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+
+@router.get("/{period_key}/export")
+def export_saved_month(period_key: str):
+    """Excel report of a saved month, built from its stored snapshot.
+
+    The dashboard shows saved months from history, so Export must work for them
+    even when the current workspace holds no files.
+    """
+    import pandas as pd
+    from io import BytesIO
+    from fastapi.responses import StreamingResponse
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    snap = get_reconciliation_history(period_key)
+    summary = snap.get("summary") or {}
+    note = summary.get("historical_note")
+    control = [["Period", snap.get("period_label") or period_key], ["Saved at", snap.get("saved_at")],
+               ["Transaction file", (snap.get("source_filenames") or {}).get("transactions")],
+               ["Commission file", (snap.get("source_filenames") or {}).get("commission")],
+               ["Rate/Slab master", (snap.get("source_filenames") or {}).get("rate_master")]]
+    if note: control.append(["Note", note])
+    for k, v in summary.items():
+        if isinstance(v, (str, int, float, bool)) or v is None:
+            control.append([k, v])
+    sheets = [("Control_Summary", pd.DataFrame(control, columns=["Control", "Value"])),
+              ("CSP_Type_Reconciliation", pd.DataFrame(snap.get("reconciliation_rows") or [])),
+              ("CSP_Wise", pd.DataFrame(snap.get("csp") or [])),
+              ("Transaction_Type", pd.DataFrame(snap.get("transaction_types") or [])),
+              ("CSP_Type", pd.DataFrame(snap.get("csp_type") or [])),
+              ("Exceptions", pd.DataFrame(snap.get("exceptions") or []))]
+    out = BytesIO()
+    with pd.ExcelWriter(out, engine="openpyxl") as w:
+        for name, df in sheets:
+            if name != "Control_Summary" and df.empty:
+                continue
+            for col in df.columns:  # nested values (lists/dicts) are written as text
+                if df[col].map(lambda x: isinstance(x, (list, dict))).any():
+                    df[col] = df[col].map(lambda x: json.dumps(x, ensure_ascii=False) if isinstance(x, (list, dict)) else x)
+            df.to_excel(w, index=False, sheet_name=name)
+        for ws in w.book.worksheets:
+            for row in ws.iter_rows():
+                for cell in row:
+                    if isinstance(cell.value, str) and cell.value.startswith(_FORMULA_PREFIXES):
+                        cell.value = "'" + cell.value; cell.data_type = "s"
+            ws.freeze_panes = "A2"; ws.auto_filter.ref = ws.dimensions
+            for cell in ws[1]:
+                cell.font = Font(bold=True, color="FFFFFF"); cell.fill = PatternFill("solid", fgColor="0F766E")
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            for col in ws.columns:
+                width = max((len(str(c.value)) for c in list(col)[:300] if c.value is not None), default=0)
+                ws.column_dimensions[get_column_letter(col[0].column)].width = min(max(width + 2, 10), 45)
+    out.seek(0)
+    return StreamingResponse(out, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f"attachment; filename=revenue_reconciliation_{period_key}.xlsx"})
