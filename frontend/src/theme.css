@@ -127,7 +127,8 @@ kbd{font:600 9px/1 Inter,system-ui,sans-serif;border:1px solid #d6dde7;border-bo
 .rr-kpi{min-width:0;border-color:var(--hairline);border-radius:var(--radius);box-shadow:var(--shadow-1);transition:box-shadow .18s,transform .18s}
 .rr-kpi:hover{box-shadow:var(--shadow-2);transform:translateY(-1px)}
 .rr-kpi>span{font-size:10.5px;color:#526079}
-.rr-kpi strong{white-space:normal;overflow:visible;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.rr-kpi{container-type:inline-size}
+.rr-kpi strong{white-space:nowrap;overflow:hidden;text-overflow:clip;font-size:clamp(18px,8.5cqw,30px);font-variant-numeric:tabular-nums}
 .rr-kpi small{font-size:9.5px;color:#64748b}
 .rr-financial-number b,.rr-control-strip b{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .rr-control-strip>div{min-width:0}
