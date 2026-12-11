@@ -7,9 +7,10 @@ inside the bank's own count shortfall for that CSP and type, and where the count
 equals the slab commission on the combined amount in about 70% of lines to the paisa (paying only the first
 transaction matched about 8%). The reconciliation therefore prices the first transaction of such a customer-day at
 the day's combined amount, gives the repeats 0 expected commission, and compares the bank's paid count with the
-payable count (successful - repeats). When the combined amount cannot be one transaction under the SBI rule (for
-example it is above the per-transaction limit, so the rule does not apply), the bank pays each transaction on its
-own: that customer-day is then not treated as a repeat at all.
+payable count (successful - repeats). When the combined amount is above the rate table's limit it cannot be priced
+as one transaction, but the bank's counts (August 2026: 790 transactions short against 782 expected if such days are
+repeats and 617 if they are paid one by one) show it still pays ONE commission: the customer-day stays a repeat, and
+its first transaction is priced on its own amount. (Confirm with SBI; until then this follows the bank's counts.)
 
 The customer is read from the account column that identifies the customer for that transaction type. Only the types
 below are checked; for any other type nothing is marked as a repeat. A blank or fully masked account is never a

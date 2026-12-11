@@ -33,7 +33,8 @@ def _price_with_repeats(mapped, rules):
 
     The bank pays a customer's same-day transactions at one CSP (same type) as ONE transaction on the combined amount:
     the first one is priced on the day's total, the later ones (repeats) get 0 and are not payable. When the combined
-    amount cannot be priced (above a slab limit, no rule) the bank pays each on its own and the day is not a repeat.
+    amount cannot be priced (above a slab limit, no rule) it is still ONE commission: the first one is priced on its own
+    amount and the later ones stay repeats.
     Needs the columns repeat_not_payable, repeat_day_amount and repeat_day_group (from repeat_day_groups)."""
     lead=mapped["repeat_day_amount"].notna()
     in_group=mapped["repeat_day_group"].ge(0)
@@ -51,17 +52,16 @@ def _price_with_repeats(mapped, rules):
         status=priced.loc[lead_idx,"rate_status"].astype("string").str.startswith("Applied").fillna(False)
         failed=pd.to_numeric(priced.loc[lead_idx].get("condition_failure",0),errors="coerce").fillna(0).ne(0)
         bad=lead_idx[(~status | failed).to_numpy()]
-        # Split only when each transaction can be priced alone (a limit case); if not (e.g. no CSP geography) the
-        # combined amount is not the reason and the customer-day stays a repeat. Same as reconciliation_engine.
+        # Combined amount cannot be priced as one transaction: the bank still pays ONE commission for the customer-day, so
+        # the later ones stay repeats and the first is priced on its own amount (as in reconciliation_engine). Left
+        # unpriced when a transaction cannot be priced alone either (e.g. no CSP geography).
         s_ok=(single["rate_status"].astype("string").str.startswith("Applied").fillna(False)
               & pd.to_numeric(single.get("condition_failure",0),errors="coerce").fillna(0).eq(0))
         group_ok=s_ok.groupby(mapped.loc[single.index,"repeat_day_group"]).all()
         bad=bad[[bool(group_ok.get(g,False)) for g in priced.loc[bad,"repeat_day_group"]]]
         if len(bad):
-            rows=priced.index[priced["repeat_day_group"].isin(set(priced.loc[bad,"repeat_day_group"]))]
             cols=[c for c in single.columns if c in priced.columns and c!="amount"]
-            priced.loc[rows,cols]=single.loc[rows,cols]
-            priced.loc[rows,"repeat_not_payable"]=0
+            priced.loc[bad,cols]=single.loc[bad,cols]
     repeat=priced["repeat_not_payable"].eq(1)
     priced.loc[repeat & priced["expected_commission"].notna(),"expected_commission"]=0.0
     return priced

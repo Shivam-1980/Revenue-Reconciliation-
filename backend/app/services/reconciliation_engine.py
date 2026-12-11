@@ -554,20 +554,16 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
                        & pd.to_numeric(f.get('condition_failure',0),errors='coerce').fillna(0).eq(0))
         _lead_idx=mapped_tx.index[_lead.reindex(mapped_tx.index,fill_value=False).to_numpy()]
         _lead_ok=_ok(mapped_tx.loc[_lead_idx])
-        # Combined amount not payable as one transaction (above a limit, no rule): the bank pays each on its own.
-        # Only when each transaction CAN be priced alone: if they cannot either (e.g. the CSP's geography is
-        # missing), the combined amount is not the reason, and the same customer-day stays a repeat.
+        # The combined amount cannot be priced as one transaction (above the rate table's limit, or no rule). The bank
+        # still pays ONE commission for the customer-day (August 2026 bank counts follow this, not one-by-one), so the
+        # later transactions stay repeats; the first one is priced on its own amount, the only amount a rate exists for.
+        # If a transaction cannot be priced alone either (e.g. the CSP's geography is missing) it stays unpriced.
         _single_ok=_ok(_single).groupby(_rg.loc[_single.index,'day_group']).all()
-        _split_groups=set(_rg.loc[_lead_idx[~_lead_ok.to_numpy()],'day_group'])
-        _split_groups={g for g in _split_groups if bool(_single_ok.get(g,False))}
-        if _split_groups:
-            _split=_rg['day_group'].isin(_split_groups) & tx['join_type'].notna()
+        _unpriced_lead=_lead_idx[~_lead_ok.to_numpy()]
+        _unpriced_lead=[i for i in _unpriced_lead if bool(_single_ok.get(_rg.loc[i,'day_group'],False))]
+        if len(_unpriced_lead):
             _cols=[c for c in _single.columns if c in mapped_tx.columns and c!='amount']
-            _rows=tx.index[_split]
-            mapped_tx.loc[_rows,_cols]=_single.loc[_rows,_cols]
-            tx.loc[_rows,'repeat_not_payable']=0
-            tx.loc[_rows,'repeat_day_amount']=float('nan')
-            _rg.loc[_rows,'day_group']=-1
+            mapped_tx.loc[_unpriced_lead,_cols]=_single.loc[_unpriced_lead,_cols]
         tx['repeat_expected_commission']=0.0
         _merged=tx.index[_in_group & _rg['day_group'].ge(0)]
         if len(_merged):

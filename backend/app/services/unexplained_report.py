@@ -184,8 +184,7 @@ def build(result: pd.DataFrame | None, not_compared_rows: pd.DataFrame | None = 
 
 def repeat_list(tx: pd.DataFrame | None, cm: pd.DataFrame | None, rules: pd.DataFrame | None, with_geography=None) -> pd.DataFrame:
     """Every transaction of a customer-day that has repeats, exactly as the reconciliation treats it: the first one
-    (commission paid on the day's combined amount) and its repeats (no commission). Days whose combined amount cannot
-    be one transaction (above a limit) are not repeats and are left out, as in the reconciliation."""
+    (commission paid) and its repeats (no commission). A day above the rate table's limit is a repeat day too."""
     cols = ["group_no", "csp_id", "transaction_type", "role", "repeat", "customer_account", "transaction_date",
             "transaction_id", "amount", "day_amount", "day_count"]
     if tx is None or tx.empty:

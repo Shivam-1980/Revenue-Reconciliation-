@@ -46,17 +46,20 @@ def test_same_customer_same_day_is_one_payment_on_the_combined_amount():
     assert abs(row.repeat_expected_commission - round(singles - one_payment, 2)) < 0.005
 
 
-def test_combined_amount_outside_every_rule_is_paid_one_by_one():
+def test_combined_amount_outside_every_rule_is_still_one_commission_on_the_first_amount():
+    """Above the rate table's limit the day cannot be priced as one transaction, but the bank's counts (Aug 2026) show it
+    still pays ONE commission: the later transaction is a repeat and the first is priced on its own amount."""
     big = 30000                       # 60,000 combined is above the AEPS slab table, 30,000 alone is inside
     combined = _price(2 * big)
     if combined.condition_fail_transactions == 0 and combined.rate_rule_applied == 1:
         raise AssertionError("expected the combined amount to be outside every AEPS rule")
     tx = _tx([("1A851111", big, "2026-10-05 10:00:00", "XXXXXX10001"),
               ("1A851111", big, "2026-10-05 12:00:00", "XXXXXX10001")])
-    cm = pd.DataFrame([{"csp_id": "1A851111", "transaction_type": T, "actual_commission": 0, "report_base": 2}])
+    cm = pd.DataFrame([{"csp_id": "1A851111", "transaction_type": T, "actual_commission": 0, "report_base": 1}])
     row = _line(reconcile_transactions(tx, cm, rate_rules=RULES))
-    assert row.repeat_transactions == 0 and row.count_variance == 0
-    assert abs(row.expected_commission - 2 * float(_price(big).expected_commission)) < 0.005
+    assert row.successful_transactions == 2 and row.repeat_transactions == 1 and row.payable_transactions == 1
+    assert row.count_variance == 0
+    assert abs(row.expected_commission - float(_price(big).expected_commission)) < 0.005
 
 
 def test_no_account_column_or_masked_account_means_no_repeat():
@@ -101,13 +104,13 @@ def test_daily_view_counts_repeats_and_matches_the_monthly_expected():
     assert abs(float(day.expected_commission.sum()) - float(monthly.expected_commission)) < 0.005
 
 
-def test_daily_view_pays_one_by_one_when_the_combined_amount_has_no_rule():
+def test_daily_view_keeps_the_repeat_when_the_combined_amount_has_no_rule():
     rows = [("1A851111", 30000, "2026-10-05 10:00:00", "XXXXXX10001"),
             ("1A851111", 30000, "2026-10-05 12:00:00", "XXXXXX10001")]
-    cm = pd.DataFrame([{"csp_id": "1A851111", "transaction_type": T, "actual_commission": 0, "report_base": 2}])
+    cm = pd.DataFrame([{"csp_id": "1A851111", "transaction_type": T, "actual_commission": 0, "report_base": 1}])
     month = time_reconciliation(_daily_tx(rows), cm, RULES, grain="month").iloc[0]
-    assert month.repeat_transactions == 0 and month.payable_transactions == 2
-    assert abs(float(month.expected_commission) - 2 * float(_price(30000).expected_commission)) < 0.005
+    assert month.repeat_transactions == 1 and month.payable_transactions == 1
+    assert abs(float(month.expected_commission) - float(_price(30000).expected_commission)) < 0.005
 
 
 def test_daily_view_takes_csp_geography_like_the_monthly_run():
