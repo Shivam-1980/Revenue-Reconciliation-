@@ -90,3 +90,49 @@ def test_repeat_list_matches_the_repeat_rule_and_skips_over_limit_days():
     assert list(out["repeat"]) == [False, True]
     assert out["day_amount"].tolist() == [1500, 1500] and out["day_count"].tolist() == [2, 2]
     assert ur.repeat_list(pd.DataFrame(), None, None).empty
+
+
+def _res(rows):
+    base = {"is_supplemental": False, "repeat_transactions": 0}
+    return pd.DataFrame([{**base, **r} for r in rows])
+
+
+def test_initial_deposit_slabs_are_added_up_not_compared_one_by_one():
+    """The bank puts an account in the slab of the deposit it sees. An account paid in the next slab is not unpaid."""
+    res = _res([
+        {"csp_id": "C1", "transaction_type": "INITIAL DEPOSIT", "join_type": "ACC OPEN BELOW 100", "successful_transactions": 7, "report_base": 10},
+        {"csp_id": "C1", "transaction_type": "INITIAL DEPOSIT", "join_type": "ACC OPEN 100 TO 499", "successful_transactions": 47, "report_base": 38},
+        {"csp_id": "C1", "transaction_type": "INITIAL DEPOSIT", "join_type": "ACC OPEN 500 TO 999", "successful_transactions": 4, "report_base": 4},
+        # bank paid one in a slab where we have none: no transaction type on that row
+        {"csp_id": "C1", "transaction_type": None, "join_type": "ACC OPEN 1000 OR ABOVE", "successful_transactions": 0, "report_base": 2},
+        # another CSP has that slab with our type, which tells the bank-only row which of our types it belongs to
+        {"csp_id": "C9", "transaction_type": "INITIAL DEPOSIT", "join_type": "ACC OPEN 1000 OR ABOVE", "successful_transactions": 3, "report_base": 3},
+    ])
+    ln = ur.lines(res).set_index("csp_id")
+    row = ln.loc["C1"]
+    assert (row["successful"], row["bank_paid"], row["not_received"], row["status"]) == (58, 54, 4, "PAID_LESS")
+    assert ln.loc["C9", "status"] == "MATCH"
+    # the slab-by-slab way would have said 9 unpaid (47 - 38) with another 3 'paid more'
+    assert ur.summary(ln.reset_index())["unexplained"] == 4
+
+
+def test_initial_deposit_fully_paid_across_slabs_is_not_unexplained():
+    res = _res([
+        {"csp_id": "C1", "transaction_type": "INITIAL DEPOSIT", "join_type": "ACC OPEN BELOW 100", "successful_transactions": 1, "report_base": 0},
+        {"csp_id": "C1", "transaction_type": "INITIAL DEPOSIT", "join_type": "ACC OPEN 100 TO 499", "successful_transactions": 4, "report_base": 6},
+    ])
+    ln = ur.lines(res)
+    assert ln.iloc[0]["status"] == "PAID_MORE" and ur.summary(ln)["unexplained"] == 0
+
+
+def test_types_the_reconciliation_does_not_carry_are_counted_as_not_in_sbi_sheet():
+    res = _res([{"csp_id": "C1", "transaction_type": "MONEY TRANSFER", "join_type": "MONEY TRANSFER", "successful_transactions": 10, "report_base": 10}])
+    tx = pd.DataFrame({"csp_id": ["C1"] * 4, "transaction_type": ["MONEY TRANSFER", "CUSTOMER ENROLL FOR SSS", "CUSTOMER ENROLL FOR SSS", "CUSTOMER ENROLL FOR SSS"],
+                       "status": ["Success"] * 4, "transaction_id": list("abcd"), "amount": [100] * 4,
+                       "transaction_date": ["05-08-2026 10:00:00 AM"] * 4})
+    extra = ur.not_compared(res, tx)
+    assert extra.to_dict("records") == [{"csp_id": "C1", "transaction_type": "CUSTOMER ENROLL FOR SSS", "successful": 3}]
+    rp = ur.build(res, extra)
+    assert rp["summary"]["not_in_bank_sheet"] == 3 and rp["summary"]["unexplained"] == 0
+    assert rp["summary"]["not_in_bank_sheet_types"] == ["CUSTOMER ENROLL FOR SSS"]
+    assert rp["summary"]["transactions"] == 13

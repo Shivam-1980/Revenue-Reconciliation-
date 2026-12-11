@@ -51,6 +51,12 @@ def _price_with_repeats(mapped, rules):
         status=priced.loc[lead_idx,"rate_status"].astype("string").str.startswith("Applied").fillna(False)
         failed=pd.to_numeric(priced.loc[lead_idx].get("condition_failure",0),errors="coerce").fillna(0).ne(0)
         bad=lead_idx[(~status | failed).to_numpy()]
+        # Split only when each transaction can be priced alone (a limit case); if not (e.g. no CSP geography) the
+        # combined amount is not the reason and the customer-day stays a repeat. Same as reconciliation_engine.
+        s_ok=(single["rate_status"].astype("string").str.startswith("Applied").fillna(False)
+              & pd.to_numeric(single.get("condition_failure",0),errors="coerce").fillna(0).eq(0))
+        group_ok=s_ok.groupby(mapped.loc[single.index,"repeat_day_group"]).all()
+        bad=bad[[bool(group_ok.get(g,False)) for g in priced.loc[bad,"repeat_day_group"]]]
         if len(bad):
             rows=priced.index[priced["repeat_day_group"].isin(set(priced.loc[bad,"repeat_day_group"]))]
             cols=[c for c in single.columns if c in priced.columns and c!="amount"]

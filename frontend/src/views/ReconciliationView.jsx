@@ -139,12 +139,19 @@ export function ReconciliationView({matmCommission,passbookCommission,historical
   const topCsps = [...visibleCsps].sort((a,b)=>Math.abs(Number(b.variance||0))-Math.abs(Number(a.variance||0))).slice(0,8);
   const topTypes = [...visibleTypes].sort((a,b)=>Number(b.txns||0)-Number(a.txns||0)).slice(0,8);
   const maxType = Math.max(1,...topTypes.map(x=>Number(x.txns||0)));
-  const sourceRows = [...sourceTypeData].sort((a,b)=>Number(b.txns||0)-Number(a.txns||0)).slice(0,7);
+  // The search box filters every table on this page (rows only: the totals and KPIs above stay those of the whole month).
+  const q = String(search||'').trim().toLowerCase();
+  const hit = (...values) => !q || values.some(v => String(v ?? '').toLowerCase().includes(q));
+  const sourceRows = [...sourceTypeData].filter(r => hit(r.type)).sort((a,b)=>Number(b.txns||0)-Number(a.txns||0)).slice(0,7);
   const auditOk = Number(summary?.condition_audit?.ok || 0);
   const auditFail = Number(summary?.condition_audit?.condition_fail ?? summary?.condition_audit?.failed ?? summary?.condition_audit?.error ?? 0);
-  const productRows = Array.isArray(summary?.product_wise_commission) ? summary.product_wise_commission : [];
+  const allProductRows = Array.isArray(summary?.product_wise_commission) ? summary.product_wise_commission : [];
+  const productRows = allProductRows.filter(r => hit(r.product, r.is_penalty ? 'penalty' : 'product / service'));
   const initialDepositCalc = summary?.initial_deposit_conditional_calculation || {};
-  const initialDepositSlabs = Array.isArray(initialDepositCalc.slabs) ? initialDepositCalc.slabs : [];
+  const allInitialDepositSlabs = Array.isArray(initialDepositCalc.slabs) ? initialDepositCalc.slabs : [];
+  const initialDepositSlabs = hit('initial deposit') ? allInitialDepositSlabs : allInitialDepositSlabs.filter(r => hit(r.label));
+  const loanLeadRows = (loanLeadCommission?.match_rows || []).filter(r => hit(r.csp_id, r.loan_product, 'loan lead generation'));
+  const dfsRows = (dfsCommission?.rows || []).filter(r => hit(r.csp_id, r.csp_name, r.bc_csp_name, 'dfs priorities incentive'));
   const productGross = summary?.product_commission_gross ?? grossCommission;
   const productPenalty = summary?.product_commission_penalty ?? penalty;
   const productNet = summary?.product_commission_total_after_penalty ?? netPayable;
@@ -242,10 +249,10 @@ export function ReconciliationView({matmCommission,passbookCommission,historical
       <div className="rr-product-table-wrap">
         <table className="rr-product-table"><thead><tr><th>#</th><th>Product / Service</th><th>Commission</th><th>Share of Gross</th><th>Classification</th></tr></thead>
           <tbody>{productRows.map((row,i)=><tr key={`${row.product}-${i}`}><td>{i+1}</td><td><b>{row.product}</b></td><td><strong>{money2(row.commission)}</strong></td><td>{Number(row.share_pct||0).toFixed(2)}%</td><td><span className={`rr-product-badge ${row.is_penalty?'penalty':'product'}`}>{row.is_penalty?'Penalty':'Product / Service'}</span></td></tr>)}
-          {productRows.length===0&&<tr><td colSpan="5" className="rr-no-data">No product-wise commission data available from the current BC source.</td></tr>}</tbody>
+          {productRows.length===0&&<tr><td colSpan="5" className="rr-no-data">{allProductRows.length ? 'No product matches the search.' : 'No product-wise commission data available from the current BC source.'}</td></tr>}</tbody>
         </table>
       </div>
-      <div className="rr-control-foot"><span><ShieldCheck size={14}/> {fmt(productRows.filter(x=>!x.is_penalty).length)} product/service categories</span><span>Source total: <b>{productGross==null?'N/A':money2(productGross)}</b></span></div>
+      <div className="rr-control-foot"><span><ShieldCheck size={14}/> {fmt(allProductRows.filter(x=>!x.is_penalty).length)} product/service categories</span><span>Source total: <b>{productGross==null?'N/A':money2(productGross)}</b></span></div>
     </section>
 
     <section className="rr-card rr-type-reconciliation-card">
@@ -375,16 +382,16 @@ export function ReconciliationView({matmCommission,passbookCommission,historical
         </table>
         {visibleTypes.length===0&&!showRuralInTypeTable&&!showDfsInTypeTable&&!showWomenInTypeTable&&!showTabInTypeTable&&!showLoanLeadInTypeTable&&!showPrinterReimbursementInTypeTable&&!showMatmInTypeTable&&!showPenaltyInTypeTable&&<div className="rr-no-data">No transaction-type data available for the selected filters.</div>}
       </div>
-      {showLoanLeadInTypeTable && loanLeadAvailable && (loanLeadCommission?.match_rows || []).length > 0 && <div className="rr-loan-lead-detail rr-type-table-wrap">
+      {(showLoanLeadInTypeTable || (q && type === 'All Transaction Types')) && loanLeadAvailable && loanLeadRows.length > 0 && <div className="rr-loan-lead-detail rr-type-table-wrap">
         <div className="rr-card-head"><div><span className="rr-overline">LOAN LEAD GENERATION DETAILS</span><h3>CSP + loan product payout matching</h3><p>Actual BC payout is matched to eligible post-sanction leads by CSP and product. Amount variance stays N/A until sanction limit and GST treatment are evidenced.</p></div></div>
         <table className="rr-type-table"><thead><tr><th>Period</th><th>CSP ID</th><th>Loan product</th><th>Eligible leads</th><th>BC units</th><th>Expected base ₹</th><th>Actual ₹</th><th>Variance ₹</th><th>Match status</th></tr></thead>
-          <tbody>{loanLeadCommission.match_rows.map((r,i)=><tr key={`${r.period}-${r.csp_id}-${r.loan_product}-${i}`}><td>{r.period || 'N/A'}</td><td>{r.csp_id}</td><td>{r.loan_product}</td><td>{fmt(r.eligible_sanctioned_leads || 0)}<small>{r.lead_ids || 'No eligible source lead'}</small></td><td>{r.actual_reported_units==null?'N/A':fmt(r.actual_reported_units)}</td><td>{r.expected_base_commission==null?'N/A':money2(r.expected_base_commission)}</td><td>{r.actual_commission==null?'N/A':money2(r.actual_commission)}</td><td>{r.variance==null?'N/A':signed(r.variance)}</td><td><span className={`rr-type-status ${String(r.status).startsWith('COUNT_MATCH')?'neutral':'warn'}`}>{r.status}</span></td></tr>)}</tbody>
+          <tbody>{loanLeadRows.map((r,i)=><tr key={`${r.period}-${r.csp_id}-${r.loan_product}-${i}`}><td>{r.period || 'N/A'}</td><td>{r.csp_id}</td><td>{r.loan_product}</td><td>{fmt(r.eligible_sanctioned_leads || 0)}<small>{r.lead_ids || 'No eligible source lead'}</small></td><td>{r.actual_reported_units==null?'N/A':fmt(r.actual_reported_units)}</td><td>{r.expected_base_commission==null?'N/A':money2(r.expected_base_commission)}</td><td>{r.actual_commission==null?'N/A':money2(r.actual_commission)}</td><td>{r.variance==null?'N/A':signed(r.variance)}</td><td><span className={`rr-type-status ${String(r.status).startsWith('COUNT_MATCH')?'neutral':'warn'}`}>{r.status}</span></td></tr>)}</tbody>
         </table>
       </div>}
-      {showDfsInTypeTable && dfsAvailable && (dfsCommission?.rows || []).length > 0 && <div className="rr-loan-lead-detail rr-type-table-wrap">
+      {(showDfsInTypeTable || (q && type === 'All Transaction Types')) && dfsAvailable && dfsRows.length > 0 && <div className="rr-loan-lead-detail rr-type-table-wrap">
         <div className="rr-card-head"><div><span className="rr-overline">DFS PRIORITIES INCENTIVE DETAILS</span><h3>CSP-wise slab payout matching</h3><p>Expected = SBI slab amount for the slab in the DFS sheet; actual = DFS PRIORITIES INCENTIVE paid in the BC report. Exceptions are listed first.</p></div></div>
         <table className="rr-type-table"><thead><tr><th>CSP ID</th><th>CSP name</th><th>Slab</th><th>Expected ₹</th><th>BC paid ₹</th><th>Difference ₹</th><th>Status</th></tr></thead>
-          <tbody>{[...dfsCommission.rows].sort((a,b)=>(['MATCHED','NO_INCENTIVE_DUE'].includes(a.status))-(['MATCHED','NO_INCENTIVE_DUE'].includes(b.status)) || String(a.csp_id||'').localeCompare(String(b.csp_id||''))).map((r,i)=><tr key={`dfs-${r.csp_id||'unresolved'}-${i}`}>
+          <tbody>{[...dfsRows].sort((a,b)=>(['MATCHED','NO_INCENTIVE_DUE'].includes(a.status))-(['MATCHED','NO_INCENTIVE_DUE'].includes(b.status)) || String(a.csp_id||'').localeCompare(String(b.csp_id||''))).map((r,i)=><tr key={`dfs-${r.csp_id||'unresolved'}-${i}`}>
             <td>{r.csp_id || <small>Not identified</small>}</td>
             <td>{r.csp_name || r.bc_csp_name || '—'}{r.bc_csp_name && r.csp_name && r.bc_csp_name.replace(/\s+/g,' ').toUpperCase() !== String(r.csp_name).replace(/\s+/g,' ').toUpperCase() && <small>BC: {r.bc_csp_name}</small>}</td>
             <td>{r.slab ? String(r.slab).replace('SLAB-','Slab-') : '—'}</td>
@@ -416,7 +423,7 @@ export function ReconciliationView({matmCommission,passbookCommission,historical
       </div>
       <div className="rr-product-table-wrap"><table className="rr-product-table"><thead><tr><th>Deposit amount slab</th><th>Transactions</th><th>CSPs</th><th>Deposit amount</th><th>e-KYC scenario</th><th>OVD scenario</th></tr></thead><tbody>
         {initialDepositSlabs.map(row=><tr key={row.slab_key}><td><b>{row.label}</b></td><td>{fmt(row.transactions)}</td><td>{fmt(row.unique_csps)}</td><td>{money2(row.deposit_amount)}</td><td>{money2(row.conditional_ekyc_commission)}</td><td>{money2(row.conditional_ovd_commission)}</td></tr>)}
-        {initialDepositSlabs.length===0&&<tr><td colSpan="6" className="rr-no-data">Upload the current successful transaction file to calculate Initial Deposit slabs.</td></tr>}
+        {initialDepositSlabs.length===0&&<tr><td colSpan="6" className="rr-no-data">{allInitialDepositSlabs.length ? 'No slab matches the search.' : 'Upload the current successful transaction file to calculate Initial Deposit slabs.'}</td></tr>}
       </tbody></table></div>
       <div className="rr-control-foot"><span><AlertTriangle size={14}/> Verified expected commission: <b>N/A until KYC/OVD evidence is available</b></span><span>Excluded from settlement variance and reconciliation KPI</span></div>
     </section>

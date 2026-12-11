@@ -5,7 +5,7 @@ Built from a stored reconciliation result (current workspace or a saved month), 
 mapping, repeat rule and bank counts as the rest of the app. The BC report has only counts per CSP and type (no
 transaction reference), so the report says HOW MANY were not paid, never WHICH ones.
 
-Line status (one line = CSP x our transaction type x bank type):
+Line status (one line = CSP x our transaction type; the bank types it matches are added up, see lines()):
   PAID_LESS          the bank paid for fewer transactions than were payable   -> unexplained
   PAID_NOTHING       the bank report has no line for a mapped CSP + type       -> unexplained
   NOT_IN_BANK_SHEET  our type has no bank transaction type at all (e.g. PPF SSA TXN): kept OUT of unexplained
@@ -41,33 +41,71 @@ def _num(frame: pd.DataFrame, name: str) -> pd.Series:
     return pd.to_numeric(frame[name], errors="coerce")
 
 
-def lines(result: pd.DataFrame | None) -> pd.DataFrame:
-    """One row per CSP x transaction type x bank type that has our successful transactions."""
+def _text(s: pd.Series) -> pd.Series:
+    return s.astype("string").str.strip().str.upper().replace("", pd.NA)
+
+
+def lines(result: pd.DataFrame | None, not_compared: pd.DataFrame | None = None) -> pd.DataFrame:
+    """One row per CSP x our transaction type that has successful transactions.
+
+    One of our types can match several bank types: INITIAL DEPOSIT is paid in four deposit-amount slabs (ACC OPEN WITH
+    EKYC AND INIT DEP BELOW 100 / 100-499 / 500-999 / 1000 OR ABOVE). The bank puts an account in the slab of the
+    deposit it sees, which is not always ours, so the slabs are added up: a CSP is short only when the bank paid fewer
+    account openings in total. Comparing slab by slab would report as unpaid an account the bank paid in the next slab.
+    Bank lines of a slab in which the CSP has none of our transactions (no type on that result row) still count.
+
+    ``not_compared`` (csp_id, transaction_type, successful): successful transactions of types that the reconciliation
+    does not compare with the bank at all (e.g. CUSTOMER ENROLL FOR SSS). They are listed as not in the SBI sheet."""
     cols = ["csp_id", "transaction_type", "bank_type", "successful", "repeats", "payable", "bank_paid",
             "not_received", "bank_paid_more", "status"]
+    extra = None
+    if not_compared is not None and not not_compared.empty:
+        extra = pd.DataFrame({"csp_id": _text(not_compared["csp_id"]), "transaction_type": _text(not_compared["transaction_type"]),
+                              "successful": pd.to_numeric(not_compared["successful"], errors="coerce").fillna(0)})
+        extra = extra[extra["successful"].gt(0)].groupby(["csp_id", "transaction_type"], as_index=False)["successful"].sum()
+        extra = extra.assign(bank_type=None, repeats=0, bank_paid=np.nan)
     if result is None or result.empty or "csp_id" not in result.columns:
+        if extra is None:
+            return pd.DataFrame(columns=cols)
+        g = extra
+    else:
+        r = result.copy()
+        sup = r["is_supplemental"].astype("boolean").fillna(False).astype(bool) if "is_supplemental" in r.columns \
+            else pd.Series(False, index=r.index)
+        jt = _text(r["join_type"]) if "join_type" in r.columns else pd.Series(pd.NA, index=r.index, dtype="string")
+        tt = _text(r["transaction_type"]) if "transaction_type" in r.columns else pd.Series(pd.NA, index=r.index, dtype="string")
+        incentive = jt.fillna("").str.startswith(INCENTIVE_PREFIX)
+        n = _num(r, "successful_transactions").fillna(0)
+        keep = ~sup & ~incentive
+        # A bank-only row (no transaction of ours) has no type: take the type that bank type belongs to elsewhere.
+        pairs = pd.DataFrame({"jt": jt[keep], "tt": tt[keep]}).dropna().drop_duplicates()
+        owners = pairs.groupby("jt")["tt"].agg(lambda s: s.iloc[0] if len(s) == 1 else pd.NA)
+        tt = tt.fillna(jt.map(owners))
+        keep &= tt.notna()
+        if not keep.any() and extra is None:
+            return pd.DataFrame(columns=cols)
+        base = pd.DataFrame({
+            "csp_id": _text(r.loc[keep, "csp_id"]), "transaction_type": tt[keep], "bank_type": jt[keep],
+            "successful": n[keep], "repeats": _num(r, "repeat_transactions").fillna(0)[keep],
+            "bank_paid": _num(r, "report_base")[keep],
+        })
+        # Several result rows (e.g. one per commission rule) share one bank line: take its count once.
+        per_bank = base.groupby(["csp_id", "transaction_type", "bank_type"], dropna=False, sort=False).agg(
+            successful=("successful", "sum"), repeats=("repeats", "sum"), bank_paid=("bank_paid", "max")).reset_index()
+        g = per_bank.groupby(["csp_id", "transaction_type"], sort=False).agg(
+            successful=("successful", "sum"), repeats=("repeats", "sum"),
+            bank_paid=("bank_paid", lambda s: s.sum(min_count=1)),
+            bank_type=("bank_type", lambda s: " + ".join(sorted(s.dropna().astype(str).unique())) or None)).reset_index()
+        if extra is not None:
+            seen = set(zip(g["csp_id"], g["transaction_type"]))
+            extra = extra[[k not in seen for k in zip(extra["csp_id"], extra["transaction_type"])]]
+            if len(extra):
+                g = pd.concat([g.astype(object), extra[g.columns].astype(object)], ignore_index=True).infer_objects()
+    g = g[g["successful"].gt(0)].copy()
+    if g.empty:
         return pd.DataFrame(columns=cols)
-    r = result.copy()
-    sup = r["is_supplemental"].astype("boolean").fillna(False).astype(bool) if "is_supplemental" in r.columns \
-        else pd.Series(False, index=r.index)
-    jt = r["join_type"].astype("string") if "join_type" in r.columns else pd.Series(pd.NA, index=r.index, dtype="string")
-    incentive = jt.fillna("").str.upper().str.startswith(INCENTIVE_PREFIX)
-    n = _num(r, "successful_transactions").fillna(0)
-    keep = ~sup & ~incentive & n.gt(0)
-    if not keep.any():
-        return pd.DataFrame(columns=cols)
-    base = pd.DataFrame({
-        "csp_id": r.loc[keep, "csp_id"].astype("string").str.strip().str.upper(),
-        "transaction_type": r.loc[keep, "transaction_type"].astype("string").str.strip().str.upper(),
-        "bank_type": jt[keep].str.strip().str.upper(),
-        "successful": n[keep],
-        "repeats": _num(r, "repeat_transactions").fillna(0)[keep],
-        "bank_paid": _num(r, "report_base")[keep],
-    })
-    g = base.groupby(["csp_id", "transaction_type", "bank_type"], dropna=False, sort=False).agg(
-        successful=("successful", "sum"), repeats=("repeats", "sum"), bank_paid=("bank_paid", "max")).reset_index()
     g["payable"] = (g["successful"] - g["repeats"]).clip(lower=0)
-    mapped = g["bank_type"].notna() & g["bank_type"].ne("")
+    mapped = g["bank_type"].notna() & g["bank_type"].astype("string").ne("").fillna(False)
     has_bank = g["bank_paid"].notna()
     diff = g["payable"] - g["bank_paid"].fillna(0)
     status = np.select(
@@ -116,8 +154,31 @@ def summary(ln: pd.DataFrame) -> dict:
     }
 
 
-def build(result: pd.DataFrame | None) -> dict:
-    ln = lines(result)
+def not_compared(result: pd.DataFrame | None, tx: pd.DataFrame | None) -> pd.DataFrame:
+    """Successful transactions per CSP of the types that the reconciliation result does not carry at all (for example
+    CUSTOMER ENROLL FOR SSS, which only feeds the PMJJBY/PMSBY rules). Without them the report's 'transactions done'
+    would be lower than the transaction file."""
+    cols = ["csp_id", "transaction_type", "successful"]
+    if tx is None or tx.empty or "transaction_type" not in tx.columns or "csp_id" not in tx.columns:
+        return pd.DataFrame(columns=cols)
+    from .reconciliation_engine import norm
+    from .transaction_processor import get_successful_transactions
+    s = get_successful_transactions(tx)
+    s = pd.DataFrame({"csp_id": s["csp_id"].map(norm), "transaction_type": s["transaction_type"].map(norm)})
+    have = set()
+    if result is not None and not result.empty and "transaction_type" in result.columns:
+        sup = result["is_supplemental"].astype("boolean").fillna(False).astype(bool) if "is_supplemental" in result.columns \
+            else pd.Series(False, index=result.index)
+        n = _num(result, "successful_transactions").fillna(0)
+        have = set(_text(result.loc[~sup & n.gt(0), "transaction_type"]).dropna())
+    s = s[s["transaction_type"].notna() & ~s["transaction_type"].isin(have)]
+    if s.empty:
+        return pd.DataFrame(columns=cols)
+    return s.groupby(["csp_id", "transaction_type"]).size().rename("successful").reset_index()[cols]
+
+
+def build(result: pd.DataFrame | None, not_compared_rows: pd.DataFrame | None = None) -> dict:
+    ln = lines(result, not_compared_rows)
     return {"summary": summary(ln), "lines": ln, "csp": csp_table(ln), "note": NOTE}
 
 

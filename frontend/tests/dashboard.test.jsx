@@ -229,6 +229,24 @@ describe("dashboard", () => {
     clickSpy.mockRestore();
   });
 
+  it("the Dashboard search filters the product-wise commission table too, not only the transaction table", async () => {
+    await boot({ withData: true });
+    await runReconciliation();
+    const rows = () => [...document.querySelectorAll("table.rr-product-table tbody tr")].map((r) => r.textContent).filter((t) => /AEPS ONUS WITHDRAWAL|RURAL COMMISSION|PENALTY FOR CSP/.test(t));
+    await until(() => rows().length === 3, "all three product rows");
+    const box = document.querySelector('input[placeholder="Search CSP or transaction type"]');
+    expect(box).toBeTruthy();
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    setValue.call(box, "rural"); box.dispatchEvent(new Event("input", { bubbles: true }));
+    await until(() => rows().length === 1 && /RURAL COMMISSION/.test(rows()[0]), "only the matching product row");
+    // The totals above the table are for the whole month and must not change with the search.
+    expect(text()).toMatch(/Total BC commission/);
+    setValue.call(box, "zzz-no-such-product"); box.dispatchEvent(new Event("input", { bubbles: true }));
+    await until(() => /No product matches the search/.test(text()), "the no-match message");
+    setValue.call(box, ""); box.dispatchEvent(new Event("input", { bubbles: true }));
+    await until(() => rows().length === 3, "all rows back after clearing the search");
+  }, 40000);
+
   it("every Dashboard button can be clicked without breaking the page", async () => {
     await boot({ withData: true });
     await runReconciliation();

@@ -13,7 +13,10 @@ export const summary = {
   bc_reported_gross_commission: 110000, bc_report_total_commission: 110000, penalty_amount: 2000,
   penalty_assessment: { amount: 2000, rows: 2, status: "Calculated from BC source", source: "BC.xlsx", is_verified: true,
     sheet_reconciliation: { sheet_csp_count: 2, deducted_csp_count: 2, sheet_amount: 2000, deducted_amount: 2000, difference: 0, matched_csps: 2, mismatched_csps: 0, status: "MATCHED", rows: [] } },
-  upload_sources: {}, product_wise_commission: [],
+  upload_sources: {}, product_wise_commission: [
+    { product: "AEPS ONUS WITHDRAWAL", commission: 5000, share_pct: 50, is_penalty: false },
+    { product: "RURAL COMMISSION", commission: 3000, share_pct: 30, is_penalty: false },
+    { product: "PENALTY FOR CSP INACTIVITY", commission: -2000, share_pct: -20, is_penalty: true }],
   bc_product_coverage: { total: 6, with_data: 1, monthly_control: 2, data_not_available: 3, data_not_available_commission: 3219440.12, products: [
     { product: "PMSBY", status: "RECONCILED", remark: "", bc_count: 5347, bc_commission: 5347, csp_count: 409 },
     { product: "AVERAGE BALANCE MAINTENANCE", status: "DATA_NOT_AVAILABLE", remark: "Transaction data not available", bc_count: 1779558.42, bc_commission: 3219414.12, csp_count: 326 },

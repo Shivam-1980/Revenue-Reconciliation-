@@ -555,7 +555,11 @@ def reconcile_transactions(transactions, commission, rate_rules=None, social_sec
         _lead_idx=mapped_tx.index[_lead.reindex(mapped_tx.index,fill_value=False).to_numpy()]
         _lead_ok=_ok(mapped_tx.loc[_lead_idx])
         # Combined amount not payable as one transaction (above a limit, no rule): the bank pays each on its own.
+        # Only when each transaction CAN be priced alone: if they cannot either (e.g. the CSP's geography is
+        # missing), the combined amount is not the reason, and the same customer-day stays a repeat.
+        _single_ok=_ok(_single).groupby(_rg.loc[_single.index,'day_group']).all()
         _split_groups=set(_rg.loc[_lead_idx[~_lead_ok.to_numpy()],'day_group'])
+        _split_groups={g for g in _split_groups if bool(_single_ok.get(g,False))}
         if _split_groups:
             _split=_rg['day_group'].isin(_split_groups) & tx['join_type'].notna()
             _cols=[c for c in _single.columns if c in mapped_tx.columns and c!='amount']

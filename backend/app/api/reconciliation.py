@@ -751,7 +751,13 @@ def _unexplained_entry(period_key, with_repeats=False):
     from app.services import unexplained_report as ur
     res,frames,key,label=_unexplained_sources(period_key)
     hit=_UNX_CACHE.get('v')
-    entry=hit[1] if hit and hit[0]==key else {'report':ur.build(res),'repeats':None,'label':label}
+    if hit and hit[0]==key:
+        entry=hit[1]
+    else:
+        # The transaction file is read too: types the reconciliation does not compare (e.g. CUSTOMER ENROLL FOR SSS)
+        # are still transactions done, shown as not in the SBI sheet.
+        tx=frames()[0]
+        entry={'report':ur.build(res,ur.not_compared(res,tx)),'repeats':None,'label':label}
     if with_repeats and entry['repeats'] is None:
         tx,cm,geo=frames()
         rules=pd.read_csv(RM,low_memory=False) if RM.exists() else None
