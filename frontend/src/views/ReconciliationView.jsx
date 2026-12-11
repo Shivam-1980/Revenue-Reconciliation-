@@ -1,10 +1,29 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, CircleDollarSign, Download, Search, Settings2, ShieldCheck, Filter, TrendingUp, Upload, X, Database, SearchCheck, Gauge, Clock3, WalletCards } from "lucide-react";
 import { Cell, PieChart, Pie, ResponsiveContainer, Tooltip } from "recharts";
 import { fmt } from "../lib/format.js";
 import { DfsReconciliationPanel, MatmIncentivePanel, PassbookPrintingPanel, WomenCspIncentivePanel } from "./IncentivePanels.jsx";
 
-export function ReconciliationView({matmCommission,passbookCommission,historicalWomenCspIncentive,viewingHistory,ruralCommission,dfsCommission,tabCommission,loanLeadCommission,summary,uploadSources,dataError,cspData,typeData,sourceTypeData,sourceTypeTotal,exceptions,pieData,search,setSearch,csp,type,status,apiVersion,onShowFilters,onExport,onNavigate,periodKey=null}) {
+// Export: the PDF report is the readable summary of the month; the Excel workbook holds every row.
+function ExportMenu({ onPdf, onExcel, pdfBusy, exportBusy }) {
+  const [open, setOpen] = useState(false), ref = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+  const pick = (fn) => { setOpen(false); if (fn) fn(); };
+  return <div className="rr-export" ref={ref}>
+    <button className="rr-btn rr-secondary" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(o => !o)} disabled={pdfBusy || exportBusy}><Download size={15}/> {pdfBusy || exportBusy ? "Preparing…" : "Export"}</button>
+    {open && <div className="rr-export-menu" role="menu">
+      <button role="menuitem" onClick={() => pick(onPdf)}><b>PDF report</b><span>Easy to read: totals, variance and why, missing data</span></button>
+      <button role="menuitem" onClick={() => pick(onExcel)}><b>Excel workbook</b><span>Every row, for detailed checking</span></button>
+    </div>}
+  </div>;
+}
+
+export function ReconciliationView({matmCommission,passbookCommission,historicalWomenCspIncentive,viewingHistory,ruralCommission,dfsCommission,tabCommission,loanLeadCommission,summary,uploadSources,dataError,cspData,typeData,sourceTypeData,sourceTypeTotal,exceptions,pieData,search,setSearch,csp,type,status,apiVersion,onShowFilters,onExport,onExportPdf,pdfBusy=false,exportBusy=false,onNavigate,periodKey=null}) {
   const money2 = n => `₹${new Intl.NumberFormat('en-IN',{maximumFractionDigits:2}).format(Number(n||0))}`;
   const money0 = n => `₹${new Intl.NumberFormat('en-IN',{maximumFractionDigits:0}).format(Number(n||0))}`;
   const compact = n => new Intl.NumberFormat('en-IN',{notation:'compact',maximumFractionDigits:1}).format(Number(n||0));
@@ -173,7 +192,7 @@ export function ReconciliationView({matmCommission,passbookCommission,historical
       </div>
       <div className="rr-filter-right">
         <span className="rr-period"><Clock3 size={14}/><b>{period}</b></span>
-        <button className="rr-btn rr-secondary" onClick={onExport}><Download size={15}/> Export</button>
+        <ExportMenu onPdf={onExportPdf} onExcel={onExport} pdfBusy={pdfBusy} exportBusy={exportBusy}/>
       </div>
     </div>
 

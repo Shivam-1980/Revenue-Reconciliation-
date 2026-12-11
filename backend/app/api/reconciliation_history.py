@@ -383,6 +383,45 @@ def get_reconciliation_history(period_key: str):
 _FORMULA_PREFIXES = ("=", "+", "-", "@")
 
 
+@router.get("/{period_key}/report")
+def report_pdf(period_key: str):
+    """Revenue Reconciliation Report (PDF) for a saved month, or for the current workspace's month ("current").
+
+    Built only from the stored month: its snapshot, the variance breakdown and the Repeat and Unexplained report.
+    """
+    from fastapi.responses import Response
+    from app.services import pdf_report
+    if period_key == "current":
+        from app.api.reconciliation import TX
+        try:
+            key, _label = _period_key(load_metadata(), TX)
+        except HTTPException:
+            raise HTTPException(status_code=409, detail="Run the reconciliation first: the report is built from the completed month.")
+        if not (HISTORY_DIR / f"{key}.json").is_file():
+            raise HTTPException(status_code=409, detail="Run the reconciliation first: the report is built from the completed month.")
+        period_key = key
+    snap = get_reconciliation_history(period_key)
+    breakdown = unexplained = None
+    try:
+        from app.api import reconciliation as rec
+        breakdown = rec._remarks_entry(period_key)["breakdown"]
+    except Exception:
+        logger.exception("Report: variance breakdown unavailable for %s", period_key)
+    try:
+        from app.api import reconciliation as rec
+        unexplained = rec._unexplained_entry(period_key)["report"]
+    except Exception:
+        logger.exception("Report: unexplained report unavailable for %s", period_key)
+    try:
+        pdf = pdf_report.build_pdf(snap, breakdown, unexplained)
+    except Exception:
+        logger.exception("Could not build the PDF report for %s", period_key)
+        raise HTTPException(status_code=500, detail="Could not build the PDF report; see server log.")
+    name = f"Revenue_Reconciliation_Report_{snap.get('period_key') or period_key}.pdf"
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+
 @router.get("/{period_key}/export")
 def export_saved_month(period_key: str):
     """Excel report of a saved month, built from its stored snapshot.

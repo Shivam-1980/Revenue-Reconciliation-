@@ -197,6 +197,24 @@ describe("dashboard", () => {
     clickSpy.mockRestore();
   });
 
+  it("Export on the Dashboard offers a PDF report and an Excel workbook", async () => {
+    const calls = await boot({ withData: true });
+    await runReconciliation();
+    URL.createObjectURL = vi.fn(() => "blob:fake"); URL.revokeObjectURL = vi.fn();
+    const created = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function () { created.push(this.download); });
+    const exportBtn = () => [...document.querySelectorAll(".rr-export > button")].find((b) => /Export/.test(b.textContent));
+    click(exportBtn());
+    await until(() => document.querySelector(".rr-export-menu"), "the export menu");
+    expect(document.querySelector(".rr-export-menu").textContent).toMatch(/PDF report/);
+    expect(document.querySelector(".rr-export-menu").textContent).toMatch(/Excel workbook/);
+    click([...document.querySelectorAll(".rr-export-menu button")].find((b) => /PDF report/.test(b.textContent)));
+    await until(() => /Downloaded Revenue_Reconciliation_Report_2026-08\.pdf/.test(document.body.textContent), "the PDF download message");
+    expect(calls.some((c) => c === "GET /api/reconciliation/history/current/report")).toBe(true);
+    expect(document.querySelector(".rr-export-menu")).toBeNull();   // the menu closes once an option is picked
+    clickSpy.mockRestore();
+  });
+
   it("Export with nothing reconciled explains what to do instead of failing", async () => {
     const calls = await boot({ withData: false });
     await until(() => /Ready to reconcile/.test(text()), "empty-state heading");

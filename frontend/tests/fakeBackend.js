@@ -68,6 +68,11 @@ export function installFakeBackend({ withData = true, upload = "ok", history = f
       return { ok: true, status: 200, headers: { get: (h) => /disposition/i.test(h) ? `attachment; filename="${name}"` : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
         blob: async () => new Blob(["PK fake workbook"], { type: "application/octet-stream" }), json: async () => ({}), clone() { return this; } };
     }
+    if (/^\/api\/reconciliation\/history\/(current|2026-08)\/report$/.test(path)) {
+      const name = path.includes("current") ? "Revenue_Reconciliation_Report_2026-08.pdf" : "Revenue_Reconciliation_Report_2026-08.pdf";
+      return { ok: true, status: 200, headers: { get: (h) => /disposition/i.test(h) ? `attachment; filename="${name}"` : "application/pdf" },
+        blob: async () => new Blob(["%PDF fake"], { type: "application/octet-stream" }), json: async () => ({}), clone() { return this; } };
+    }
     if (path === "/api/reconciliation/unexplained") return ok({
       summary: { transactions: 1200, repeats: 30, payable: 1170, unexplained: 25, paid_less: 20, paid_nothing: 5, not_in_bank_sheet: 7, bank_paid_more: 3,
         unexplained_lines: 2, unexplained_csps: 2, not_in_bank_sheet_types: ["PPF SSA TXN"] },
