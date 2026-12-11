@@ -215,7 +215,7 @@ describe("dashboard", () => {
     expect(text()).toMatch(/1A850001/);
     const tab = (name) => [...document.querySelectorAll(".rr-seg button")].find((b) => b.textContent === name);
     click(tab("Unexplained lines"));
-    await until(() => /Bank paid nothing/.test(text()) && /MATM ONUS DEPOSIT/.test(text()), "the unexplained lines");
+    await until(() => /Bank paid nothing/.test(text()) && /ATM DEPOSIT/.test(text()), "the unexplained lines");
     expect(text()).not.toMatch(/PPF SSA TXN\s*-?\s*Bank paid/);   // not-in-SBI types are not unexplained
     click(tab("Repeat transactions"));
     await until(() => /REPEAT \(no commission\)/.test(text()), "the repeat transactions");

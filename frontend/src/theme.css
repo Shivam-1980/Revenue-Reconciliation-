@@ -233,3 +233,29 @@ th{font-size:9px}
 :root[data-theme="dark"] .rr-analysis-table tr.rr-row-repeat td{background:#2a230f}
 /* CardHeader text labels (not buttons) keep the look but not the pointer. */
 span.text-btn{cursor:default}
+
+/* Repeat & Unexplained: laid out like the hand-made Excel report (dark blue header, red shading by what happened). */
+.rr-xl-wrap{max-height:calc(100vh - 330px);min-height:240px;overflow:auto;padding:0}
+.rr-xl-title{font-size:19px;font-weight:700;color:#1f4e78;padding:10px 12px 2px}
+.rr-xl-sub{font-style:italic;color:#586374;padding:0 12px 8px;font-size:13px}
+.rr-xl-filters{display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:4px 12px 10px;font-size:13px;color:#33415c}
+.rr-xl-filters select{margin-left:6px;padding:4px 8px;border:1px solid #c9d3df;border-radius:6px;background:#fff;color:inherit;font:inherit}
+table.rr-xl{width:100%;border-collapse:collapse;font-size:13.5px}
+table.rr-xl th{position:sticky;top:0;z-index:2;background:#1f4e78;color:#fff;font-weight:700;text-align:center;padding:9px 10px;border:1px solid #fff;white-space:normal;line-height:1.25;text-transform:none;letter-spacing:0}
+table.rr-xl td{padding:4px 10px;border-bottom:1px solid #e6ebf1;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+table.rr-xl td.l{text-align:left}
+table.rr-xl tbody tr:hover td:not(.xl-less):not(.xl-nothing){background:#f3f7fb}
+table.rr-xl td.xl-less{background:#f4b0b0;color:#3b0d0d}
+table.rr-xl td.xl-nothing{background:#e06666;color:#fff}
+table.rr-xl td.xl-nr{font-size:14px}
+table.rr-xl tr.xl-repeat td{background:#ffc000;color:#3b2a00}
+.xl-key{padding:1px 8px;border-radius:4px;font-style:normal}
+.xl-key.xl-less{background:#f4b0b0;color:#3b0d0d}.xl-key.xl-nothing{background:#e06666;color:#fff}
+:root[data-theme="dark"] .rr-xl-title{color:#8fc1ec}
+:root[data-theme="dark"] .rr-xl-sub,:root[data-theme="dark"] .rr-xl-filters{color:#b4bfcf}
+:root[data-theme="dark"] .rr-xl-filters select{background:#1b2330;border-color:#3a4659}
+:root[data-theme="dark"] table.rr-xl td{border-bottom-color:#2b3646}
+:root[data-theme="dark"] table.rr-xl tbody tr:hover td:not(.xl-less):not(.xl-nothing){background:#1d2736}
+:root[data-theme="dark"] table.rr-xl td.xl-less{background:#7a3030;color:#fff}
+:root[data-theme="dark"] table.rr-xl td.xl-nothing{background:#a83a3a;color:#fff}
+:root[data-theme="dark"] table.rr-xl tr.xl-repeat td{background:#6b5200;color:#fff}

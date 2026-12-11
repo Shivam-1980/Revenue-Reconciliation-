@@ -20,6 +20,7 @@ export function UnexplainedView({ periodKey = null, monthLabel = "", onToast = (
   const [tab, setTab] = useState("csp"), [search, setSearch] = useState(""), [offset, setOffset] = useState(0);
   const [reps, setReps] = useState(null), [repsError, setRepsError] = useState(""), [repsBusy, setRepsBusy] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [prod, setProd] = useState(""), [what, setWhat] = useState("");
   const qs = periodKey ? `period_key=${encodeURIComponent(periodKey)}` : "";
 
   useEffect(() => {
@@ -47,16 +48,21 @@ export function UnexplainedView({ periodKey = null, monthLabel = "", onToast = (
   }, [tab, offset, search, periodKey]);
 
   useEffect(() => setOffset(0), [tab, search]);
+  useEffect(() => { setProd(""); setWhat(""); }, [periodKey]);
 
   const q = search.trim().toUpperCase();
   const match = r => !q || `${r.csp_id} ${r.transaction_type || ""}`.toUpperCase().includes(q);
   const cspRows = useMemo(() => (data?.csp || []).filter(match), [data, q]);
-  const unexplainedRows = useMemo(() => (data?.lines || []).filter(r => r.status !== "NOT_IN_BANK_SHEET" && match(r))
-    .sort((a, b) => b.not_received - a.not_received || String(a.csp_id).localeCompare(String(b.csp_id))), [data, q]);
+  // Same order as the Excel sheet: by CSP, then product.
+  const allUnexplained = useMemo(() => (data?.lines || []).filter(r => r.status !== "NOT_IN_BANK_SHEET")
+    .sort((a, b) => String(a.csp_id).localeCompare(String(b.csp_id)) || String(a.transaction_type).localeCompare(String(b.transaction_type))), [data]);
+  const products = useMemo(() => [...new Set(allUnexplained.map(r => r.transaction_type))].sort(), [allUnexplained]);
+  const unexplainedRows = useMemo(() => allUnexplained.filter(r => match(r) && (!prod || r.transaction_type === prod) && (!what || r.status === what)), [allUnexplained, q, prod, what]);
   const notInBankRows = useMemo(() => (data?.lines || []).filter(r => r.status === "NOT_IN_BANK_SHEET" && match(r)), [data, q]);
   const list = tab === "csp" ? cspRows : tab === "lines" ? unexplainedRows : tab === "notinbank" ? notInBankRows : (reps?.rows || []);
   const total = tab === "repeats" ? (reps?.total || 0) : list.length;
-  const page = tab === "repeats" ? list : list.slice(offset, offset + LIMIT);
+  // The CSP / unexplained / not-in-SBI tabs show every row, like the Excel sheet (a scrolling table with a fixed header); only the repeat list is paged.
+  const page = list;
   const s = data?.summary;
 
   const download = async () => {
@@ -90,20 +96,36 @@ export function UnexplainedView({ periodKey = null, monthLabel = "", onToast = (
       ["Bank paid more (elsewhere)", fmt(s.bank_paid_more)],
     ]}/>}
     {tab === "repeats" && repsError && <Notice tone="warn" title="Repeat transactions unavailable">{repsError}</Notice>}
-    <div className="rr-analysis-table-wrap">
-      {tab === "csp" && <table className="rr-analysis-table"><thead><tr><th>CSP</th><th>Repeat transactions</th><th>Unexplained (bank paid less)</th><th>Bank paid nothing</th><th>Total NOT RECEIVED</th><th>Not in SBI sheet</th></tr></thead>
-        <tbody>{page.map(r => <tr key={r.csp_id}><td><b>{r.csp_id}</b></td><td>{fmt(r.repeats)}</td><td>{fmt(r.paid_less)}</td><td>{fmt(r.paid_nothing)}</td><td className={r.unexplained ? "warn-text" : ""}><b>{fmt(r.unexplained)}</b></td><td>{r.not_in_bank_sheet ? fmt(r.not_in_bank_sheet) : "-"}</td></tr>)}</tbody></table>}
-      {tab === "lines" && <table className="rr-analysis-table"><thead><tr><th>CSP</th><th>Product</th><th>Bank transaction type</th><th>Transactions done</th><th>Repeat (not payable)</th><th>Commission was due on</th><th>Bank paid on</th><th>NOT RECEIVED</th><th>What happened</th></tr></thead>
-        <tbody>{page.map((r, i) => <tr key={`${r.csp_id}-${r.transaction_type}-${r.bank_type}-${i}`}><td><b>{r.csp_id}</b></td><td>{r.transaction_type}</td><td>{r.bank_type}</td><td>{fmt(r.successful)}</td><td>{fmt(r.repeats)}</td><td>{fmt(r.payable)}</td><td>{r.bank_paid == null ? "No line" : fmt(r.bank_paid)}</td><td className="warn-text"><b>{fmt(r.not_received)}</b></td><td><span className="rr-type-status warn">{r.status_label}</span></td></tr>)}</tbody></table>}
-      {tab === "repeats" && <table className="rr-analysis-table"><thead><tr><th>CSP</th><th>Product</th><th>Group</th><th>Which one</th><th>Customer account</th><th>Date and time</th><th>Reference number</th><th>Amount (Rs)</th><th>Total that day</th><th>Times that day</th></tr></thead>
-        <tbody>{page.map((r, i) => <tr key={`${r.group_no}-${r.transaction_id}-${i}`} className={r.repeat ? "rr-row-repeat" : ""}><td><b>{r.csp_id}</b></td><td>{r.transaction_type}</td><td>{r.group_no}</td><td>{r.role}</td><td>{r.customer_account || "-"}</td><td>{r.transaction_date || "-"}</td><td>{r.transaction_id || "-"}</td><td>{fmt(r.amount)}</td><td>{fmt(r.day_amount)}</td><td>{r.day_count}</td></tr>)}</tbody></table>}
-      {tab === "notinbank" && <table className="rr-analysis-table"><thead><tr><th>CSP</th><th>Product</th><th>Transactions done</th><th>Repeat (not payable)</th><th>Commission was due on</th></tr></thead>
-        <tbody>{page.map((r, i) => <tr key={`${r.csp_id}-${r.transaction_type}-${i}`}><td><b>{r.csp_id}</b></td><td>{r.transaction_type}</td><td>{fmt(r.successful)}</td><td>{fmt(r.repeats)}</td><td>{fmt(r.payable)}</td></tr>)}</tbody></table>}
+    <div className="rr-analysis-table-wrap rr-xl-wrap">
+      {tab === "csp" && <>
+        <div className="rr-xl-title">Repeat and Unexplained count for each CSP</div>
+        <table className="rr-xl"><thead><tr><th>CSP ID</th><th>Repeat transactions</th><th>Unexplained (bank paid less)</th><th>Bank paid nothing</th><th>Total NOT RECEIVED (unexplained)</th><th>Not in SBI sheet</th></tr></thead>
+        <tbody>{page.map(r => <tr key={r.csp_id}><td className="l">{r.csp_id}</td><td>{fmt(r.repeats)}</td><td>{fmt(r.paid_less)}</td><td>{fmt(r.paid_nothing)}</td><td className={r.unexplained ? "xl-less" : ""}><b>{fmt(r.unexplained)}</b></td><td>{r.not_in_bank_sheet ? fmt(r.not_in_bank_sheet) : "-"}</td></tr>)}</tbody></table></>}
+      {tab === "lines" && <>
+        <div className="rr-xl-title">UNEXPLAINED - how many transactions got no commission, per CSP + product</div>
+        <div className="rr-xl-sub">Total not received: {fmt(s?.unexplained || 0)}. <span className="xl-key xl-less">Red</span> = bank paid less. <span className="xl-key xl-nothing">Dark red</span> = bank paid nothing.</div>
+        <div className="rr-xl-filters">
+          <label>Product <select value={prod} onChange={e => setProd(e.target.value)}><option value="">All products</option>{products.map(p => <option key={p} value={p}>{p}</option>)}</select></label>
+          <label>What happened <select value={what} onChange={e => setWhat(e.target.value)}><option value="">All</option><option value="PAID_LESS">Bank paid less</option><option value="PAID_NOTHING">Bank paid nothing</option></select></label>
+          <span>{fmt(unexplainedRows.length)} lines · {fmt(unexplainedRows.reduce((a, r) => a + r.not_received, 0))} transactions not received</span>
+        </div>
+        <table className="rr-xl"><thead><tr><th>CSP ID</th><th>Product</th><th>Transactions done</th><th>Repeat (not payable)</th><th>Commission was due on</th><th>Bank paid on</th><th>NOT RECEIVED</th><th>What happened</th></tr></thead>
+        <tbody>{page.map((r, i) => <tr key={`${r.csp_id}-${r.transaction_type}-${r.bank_type}-${i}`}><td className="l">{r.csp_id}</td><td className="l" title={r.bank_type ? `Bank type: ${r.bank_type}` : ""}>{r.transaction_type}</td><td>{fmt(r.successful)}</td><td>{fmt(r.repeats)}</td><td>{fmt(r.payable)}</td><td>{fmt(r.bank_paid == null ? 0 : r.bank_paid)}</td><td className={`xl-nr ${r.status === "PAID_NOTHING" ? "xl-nothing" : "xl-less"}`}><b>{fmt(r.not_received)}</b></td><td className={`l ${r.status === "PAID_NOTHING" ? "xl-nothing" : "xl-less"}`}><b>{r.status_label}</b></td></tr>)}</tbody></table></>}
+      {tab === "repeats" && <>
+        <div className="rr-xl-title">REPEAT transactions - one by one</div>
+        <div className="rr-xl-sub">Orange = REPEAT. In each group the first transaction (commission paid) is on top, its repeats (no commission) below it.</div>
+        <table className="rr-xl"><thead><tr><th>CSP ID</th><th>Product</th><th>Group no.</th><th>Which one is this</th><th>Customer account</th><th>Date and time</th><th>Reference Number</th><th>Amount (Rs)</th><th>Total amount that day</th><th>Times done that day</th></tr></thead>
+        <tbody>{page.map((r, i) => <tr key={`${r.group_no}-${r.transaction_id}-${i}`} className={r.repeat ? "xl-repeat" : ""}><td className="l">{r.csp_id}</td><td className="l">{r.transaction_type}</td><td>{r.group_no}</td><td className="l">{r.role}</td><td className="l">{r.customer_account || "-"}</td><td className="l">{r.transaction_date || "-"}</td><td className="l">{r.transaction_id || "-"}</td><td>{fmt(r.amount)}</td><td>{r.day_amount == null ? "" : fmt(r.day_amount)}</td><td>{r.day_count}</td></tr>)}</tbody></table></>}
+      {tab === "notinbank" && <>
+        <div className="rr-xl-title">Products that SBI's commission sheet does not list at all (kept out of Unexplained)</div>
+        <div className="rr-xl-sub">Total transactions: {fmt(s?.not_in_bank_sheet || 0)}. Bank report has no line for these products, so we cannot say whether commission was paid.</div>
+        <table className="rr-xl"><thead><tr><th>CSP ID</th><th>Product</th><th>Transactions done</th><th>Repeat (not payable)</th><th>Commission was due on</th></tr></thead>
+        <tbody>{page.map((r, i) => <tr key={`${r.csp_id}-${r.transaction_type}-${i}`}><td className="l">{r.csp_id}</td><td className="l">{r.transaction_type}</td><td>{fmt(r.successful)}</td><td>{fmt(r.repeats)}</td><td>{fmt(r.payable)}</td></tr>)}</tbody></table></>}
       {!error && !data && <div className="rr-analysis-empty">Loading...</div>}
       {tab === "repeats" && repsBusy && !reps && <div className="rr-analysis-empty">Loading repeat transactions...</div>}
       {data && !page.length && !(tab === "repeats" && repsBusy) && <div className="rr-analysis-empty">Nothing matches. Clear the search.</div>}
     </div>
-    {total > 0 && <Pager from={offset + 1} to={Math.min(offset + LIMIT, total)} total={fmt(total)} canPrev={offset > 0} canNext={offset + LIMIT < total}
+    {tab === "repeats" && total > 0 && <Pager from={offset + 1} to={Math.min(offset + LIMIT, total)} total={fmt(total)} canPrev={offset > 0} canNext={offset + LIMIT < total}
       onPrev={() => setOffset(Math.max(0, offset - LIMIT))} onNext={() => setOffset(offset + LIMIT)}/>}
     {data && <Notice tone="info" icon={ShieldCheck} title="How this is counted">
       {data.rule} Commission was due on = transactions done minus repeats. Unexplained = commission was due on minus what the bank paid on, per CSP and product.
