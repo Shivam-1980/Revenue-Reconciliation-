@@ -179,6 +179,81 @@ describe("dashboard", () => {
     expect(calls.queries.some((q) => /variance-remarks\?/.test(q))).toBe(true);
   });
 
+  it("Export on a saved month downloads that month's workbook and says so", async () => {
+    const calls = await boot({ withData: false, history: true });
+    const created = [];
+    URL.createObjectURL = vi.fn(() => "blob:fake"); URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function () { created.push(this.download); });
+    const select = await until(() => document.querySelector(".history-selector-label select"), "the reconciled-month selector");
+    await until(() => select.querySelectorAll("option").length > 1, "the saved month in the list");
+    select.value = "2026-08";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await until(() => /Viewing saved reconciliation/.test(document.body.textContent), "the saved month to open");
+    click(document.querySelector('button[aria-label="Download reconciliation audit workbook"]'));
+    await until(() => /Downloaded revenue_reconciliation_2026-08\.xlsx/.test(document.body.textContent), "the download message");
+    expect(calls.some((c) => c === "GET /api/reconciliation/history/2026-08/export")).toBe(true);
+    expect(calls.some((c) => c === "GET /api/reconciliation/export")).toBe(false);
+    expect(created).toEqual(["revenue_reconciliation_2026-08.xlsx"]);
+    clickSpy.mockRestore();
+  });
+
+  it("Export with nothing reconciled explains what to do instead of failing", async () => {
+    const calls = await boot({ withData: false });
+    await until(() => /Ready to reconcile/.test(text()), "empty-state heading");
+    click(document.querySelector('button[aria-label="Download reconciliation audit workbook"]'));
+    await until(() => /Nothing to export yet/.test(document.body.textContent), "the nothing-to-export message");
+    expect(calls.some((c) => /\/export/.test(c))).toBe(false);
+  });
+
+  it("Repeat & Unexplained shows the counts, every tab, and downloads its workbook", async () => {
+    const calls = await boot({ withData: true });
+    await runReconciliation();
+    URL.createObjectURL = vi.fn(() => "blob:fake"); URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    await navTo("Repeat & Unexplained");
+    await until(() => /UNEXPLAINED \(not received\)/.test(text()), "the summary counts");
+    expect(text()).toMatch(/1A850001/);
+    const tab = (name) => [...document.querySelectorAll(".rr-seg button")].find((b) => b.textContent === name);
+    click(tab("Unexplained lines"));
+    await until(() => /Bank paid nothing/.test(text()) && /MATM ONUS DEPOSIT/.test(text()), "the unexplained lines");
+    expect(text()).not.toMatch(/PPF SSA TXN\s*-?\s*Bank paid/);   // not-in-SBI types are not unexplained
+    click(tab("Repeat transactions"));
+    await until(() => /REPEAT \(no commission\)/.test(text()), "the repeat transactions");
+    click(tab("Not in SBI sheet"));
+    await until(() => /PPF SSA TXN/.test(text()), "the not-in-SBI-sheet list");
+    const dl = [...document.querySelectorAll("button")].find((b) => /Download Excel/.test(b.textContent));
+    click(dl);
+    await until(() => /Downloaded repeat_and_unexplained_2026-08\.xlsx/.test(document.body.textContent), "the download message");
+    expect(calls.some((c) => c === "GET /api/reconciliation/unexplained/export")).toBe(true);
+    expect(text()).not.toMatch(/NaN|undefined/);
+    clickSpy.mockRestore();
+  });
+
+  it("every Dashboard button can be clicked without breaking the page", async () => {
+    await boot({ withData: true });
+    await runReconciliation();
+    URL.createObjectURL = vi.fn(() => "blob:fake"); URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    window.alert = vi.fn(); window.confirm = vi.fn(() => false);
+    const errors = [];
+    const onError = (e) => errors.push(e.message || String(e));
+    window.addEventListener("error", onError);
+    const labelOf = (b) => (b.getAttribute("aria-label") || b.textContent || "").trim();
+    const labels = [...new Set([...main().querySelectorAll("button:not([disabled])")].map(labelOf).filter(Boolean))];
+    expect(labels.length).toBeGreaterThan(3);
+    for (const label of labels) {
+      const b = [...main().querySelectorAll("button:not([disabled])")].find((x) => labelOf(x) === label);
+      if (!b) continue;   // an earlier click changed the page; the page itself is covered by the sidebar test
+      click(b);
+      await sleep(150);
+      expect(document.body.textContent, `after clicking "${label}"`).not.toMatch(/could not render/i);
+      if (!/Financial control tower/.test(text())) await navTo("Dashboard");
+    }
+    window.removeEventListener("error", onError);
+    expect(errors).toEqual([]);
+    clickSpy.mockRestore();
+  }, 60000);
+
   it("every sidebar page renders without the error screen", async () => {
     await boot({ withData: true });
     await runReconciliation();

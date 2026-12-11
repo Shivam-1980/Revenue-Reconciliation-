@@ -1,7 +1,8 @@
 from pathlib import Path
+from frontend_source import frontend_source
 
 ROOT = Path(__file__).resolve().parents[1]
-FRONTEND = (ROOT.parent / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+FRONTEND = frontend_source()
 
 
 def test_historical_snapshot_restores_passbook_and_women_supplemental_results():

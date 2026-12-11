@@ -1,11 +1,12 @@
 """Milestone 5 UI layer: the design stylesheet and UX helpers are wired into the app (presentation only)."""
 from pathlib import Path
+from frontend_source import frontend_source
 
 SRC = Path(__file__).resolve().parents[2] / "frontend" / "src"
 
 
 def test_theme_and_ux_modules_are_loaded_by_the_app():
-    main = (SRC / "main.jsx").read_text(encoding="utf-8")
+    main = frontend_source()
     assert 'import "./theme.css";' in main and 'from "./ux.jsx"' in main
     assert main.index('import "./styles.css";') < main.index('import "./theme.css";')      # theme overrides the base styles
     for hook in ("<CommandPalette", "<TextSizeControl", "<SearchTrigger", "<NavToggle"):
@@ -21,7 +22,7 @@ def test_text_size_choice_is_safe_without_storage_and_mobile_drawer_overrides_hi
 
 
 def test_upload_page_has_guided_steps_and_friendly_cards():
-    main = (SRC / "main.jsx").read_text(encoding="utf-8")
+    main = frontend_source()
     ux = (SRC / "ux.jsx").read_text(encoding="utf-8")
     assert "<UploadSteps" in main and "export function UploadSteps" in ux
     assert "onDrop" in main and "Only CSV or XLSX files can be uploaded." in main       # drag-and-drop and inline (not alert) errors

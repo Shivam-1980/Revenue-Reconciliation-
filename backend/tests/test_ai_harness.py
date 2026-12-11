@@ -66,3 +66,18 @@ def test_phase2_agent_is_deterministic_and_bounded():
     b = run_investigation_agent(df, {"period":"2026-08"}, limit=5)
     assert len(a["cases"]) == 5
     assert [(c["case_id"],c["priority_score"]) for c in a["cases"]] == [(c["case_id"],c["priority_score"]) for c in b["cases"]]
+
+
+def test_investigate_without_current_files_is_a_plain_message_not_a_server_error(monkeypatch):
+    """A 'please upload first' answer from load_result must reach the user as it is, not as HTTP 500."""
+    import pytest
+    from fastapi import HTTPException
+    from app.api import ai_harness as api
+
+    def no_sources(*a, **k):
+        raise HTTPException(400, "Upload and validate current-period transaction and commission files.")
+    monkeypatch.setattr(api, "load_result", no_sources)
+    for call in (api.investigate, api.triage):
+        with pytest.raises(HTTPException) as err:
+            call(limit=10)
+        assert err.value.status_code == 400 and "Upload" in err.value.detail

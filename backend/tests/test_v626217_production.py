@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
 from app import main as app_module
+from frontend_source import frontend_source
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -199,7 +200,7 @@ def test_dockerignore_keeps_month_data_out_of_images():
 
 
 def test_frontend_same_origin_build_is_selected_by_a_named_value_not_an_empty_one():
-    main_jsx = _read("frontend/src/main.jsx")
+    main_jsx = frontend_source()
     assert 'RAW_API_BASE === "same-origin" ? ""' in main_jsx
     assert "VITE_API_BASE=same-origin" in _read("frontend/Dockerfile")
     assert "${window.location.hostname}:8000" in main_jsx      # the local default (port 8000) is kept

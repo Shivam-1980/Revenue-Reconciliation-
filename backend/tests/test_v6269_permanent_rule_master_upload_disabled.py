@@ -1,4 +1,5 @@
 from pathlib import Path
+from frontend_source import frontend_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -15,7 +16,7 @@ def test_authoritative_sbi_workbook_is_bundled_in_both_locations():
 
 
 def test_upload_ui_does_not_require_monthly_rule_master():
-    ui = (ROOT.parent / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+    ui = frontend_source()
     assert 'title="3. SBI Expected Commission Rule (Permanent Master)"' not in ui
     assert "bundled permanently with the project" in ui
     assert "Permanent SBI rules: Bundled and active" in ui

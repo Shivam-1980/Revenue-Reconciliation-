@@ -59,6 +59,25 @@ export function installFakeBackend({ withData = true, upload = "ok", history = f
     if (path === "/api/workspace/clear-current-data") return ok({ status: "cleared" });
     if (path === "/api/reconciliation/history") return ok(history ? { periods: [{ period_key: "2026-08", period_label: "August 2026", saved_at: "2026-09-01", restorable: true }], count: 1 } : { periods: [], count: 0 });
     if (path === "/api/reconciliation/history/2026-08") return ok({ period_label: "August 2026", saved_at: "2026-09-01", summary: { upload_sources: {} }, csp: [], csp_type: [], transaction_types: [], exceptions: [], supplemental: {} });
+    if (path === "/api/reconciliation/history/2026-08/export" || path === "/api/reconciliation/export" || path === "/api/reconciliation/unexplained/export") {
+      if (path === "/api/reconciliation/export" && !withData) return ok({ detail: "Upload both source files first." }, 400);
+      const name = path.includes("unexplained") ? "repeat_and_unexplained_2026-08.xlsx" : path.includes("history") ? "revenue_reconciliation_2026-08.xlsx" : "revenue_reconciliation_report.xlsx";
+      return { ok: true, status: 200, headers: { get: (h) => /disposition/i.test(h) ? `attachment; filename="${name}"` : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+        blob: async () => new Blob(["PK fake workbook"], { type: "application/octet-stream" }), json: async () => ({}), clone() { return this; } };
+    }
+    if (path === "/api/reconciliation/unexplained") return ok({
+      summary: { transactions: 1200, repeats: 30, payable: 1170, unexplained: 25, paid_less: 20, paid_nothing: 5, not_in_bank_sheet: 7, bank_paid_more: 3,
+        unexplained_lines: 2, unexplained_csps: 2, not_in_bank_sheet_types: ["PPF SSA TXN"] },
+      csp: [{ csp_id: "1A850001", repeats: 20, paid_less: 15, paid_nothing: 5, unexplained: 20, not_in_bank_sheet: 7 }, { csp_id: "1A850002", repeats: 10, paid_less: 5, paid_nothing: 0, unexplained: 5, not_in_bank_sheet: 0 }],
+      lines: [
+        { csp_id: "1A850001", transaction_type: "MONEY TRANSFER", bank_type: "MONEY TRANSFER", successful: 100, repeats: 10, payable: 90, bank_paid: 75, not_received: 15, bank_paid_more: 0, status: "PAID_LESS", status_label: "Bank paid less" },
+        { csp_id: "1A850001", transaction_type: "ATM DEPOSIT", bank_type: "MATM ONUS DEPOSIT", successful: 5, repeats: 0, payable: 5, bank_paid: null, not_received: 5, bank_paid_more: 0, status: "PAID_NOTHING", status_label: "Bank paid nothing" },
+        { csp_id: "1A850001", transaction_type: "PPF SSA TXN", bank_type: null, successful: 7, repeats: 0, payable: 7, bank_paid: null, not_received: 0, bank_paid_more: 0, status: "NOT_IN_BANK_SHEET", status_label: "Not in SBI sheet" },
+      ],
+      note: "The bank's commission report gives only a count per CSP and transaction type.", rule: "Repeat = same CSP, same product, same customer account, same day." });
+    if (path === "/api/reconciliation/unexplained/repeats") return ok({ total: 2, offset: 0, limit: 100, rows: [
+      { group_no: 1, csp_id: "1A850001", transaction_type: "MONEY TRANSFER", role: "First (commission paid)", repeat: false, customer_account: "XXXXXX1234", transaction_date: "05-08-2026 10:00:00 AM", transaction_id: "R1", amount: 1000, day_amount: 3000, day_count: 2 },
+      { group_no: 1, csp_id: "1A850001", transaction_type: "MONEY TRANSFER", role: "REPEAT (no commission)", repeat: true, customer_account: "XXXXXX1234", transaction_date: "05-08-2026 11:00:00 AM", transaction_id: "R2", amount: 2000, day_amount: 3000, day_count: 2 }] });
     if (path.startsWith("/api/source-data/")) return ok({ kind: "transactions", filename: "Success Aug.xlsx", sheet_name: "Sheet1", period_start: "2026-08-01", period_end: "2026-08-31", total_rows: 1, filtered_rows: 1, columns: ["CSP Code"], rows: [{ __row_number: 2, "CSP Code": "1A850001" }] });
     if (path === "/api/reconciliation/run") { ran = true; return ok({ run_id: "run-1", month_saved: { saved: true, sources_saved_to_database: true } }); }
     if (path === "/api/version") return ok({ version: "test" });

@@ -1,4 +1,5 @@
 from pathlib import Path
+from frontend_source import frontend_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -9,7 +10,7 @@ def test_dfs_reconciliation_uses_normalized_actual_commission_column():
     assert "BC_AMOUNT_INVALID" in source
 
 def test_dfs_reconciliation_panel_is_on_dashboard_not_data_upload():
-    source = (ROOT.parent / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+    source = frontend_source()
     dashboard = source[source.index("function ReconciliationView("):source.index("function DfsReconciliationPanel(")]
     upload = source[source.index("function UploadWorkspace("):source.index("function UploadCard(")]
     assert "<DfsReconciliationPanel historicalData={viewingHistory ? dfsCommission : null} viewingHistory={viewingHistory} />" in dashboard

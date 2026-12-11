@@ -1,9 +1,9 @@
 from pathlib import Path
+from frontend_source import frontend_source
 
 
 def test_historical_dashboard_restores_saved_loan_lead_control():
-    frontend = Path(__file__).resolve().parents[2] / "frontend" / "src" / "main.jsx"
-    source = frontend.read_text(encoding="utf-8")
+    source = frontend_source()
     assert "setLoanLeadCommission(extra.loan_lead_commission || null)" in source
     assert "setSelectedHistory(periodKey); setViewingHistory(true)" in source
 

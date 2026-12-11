@@ -716,6 +716,88 @@ def variance_remarks(reason:str|None=None, search:str|None=None, offset:int=0, l
     return {'summary':summ,'total':total,'offset':offset,'limit':limit,'rows':rec(out.iloc[offset:offset+limit]),
             'note':'Probable reasons derived from patterns in the transaction file. They are not published SBI rules; the paid-transaction reference list from the bank is needed to confirm the unexplained part.'}
 
+_UNX_CACHE={}
+
+def _unexplained_sources(period_key):
+    """(result, tx, cm, geography, cache key, label) for the current workspace or a saved month."""
+    saved=isinstance(period_key,str) and bool(period_key) and period_key!='current'
+    if saved:
+        from app.services import period_view
+        try:
+            res=period_view.result_frame(period_key)
+            key=('saved',period_key,period_view.version(period_key))
+        except period_view.PeriodNotFound:
+            raise HTTPException(404,'No saved month exists for this period.')
+        except ValueError as exc:
+            raise HTTPException(409,str(exc))
+        if res is None: raise HTTPException(404,'This saved month has no stored reconciliation result.')
+        def frames():
+            try:
+                tx=period_view.source_frame(period_key,'transactions',as_text=False,cleaned=True)
+                cm=period_view.source_frame(period_key,'commission',as_text=False,cleaned=True)
+            except (period_view.PeriodNotFound,ValueError):
+                return None,None,None
+            return tx,cm,period_view.geography_frame(period_key)
+        return res,frames,key,period_key
+    _require_sources(); res=load_result()
+    st=TX.stat(); key=('current',st.st_mtime_ns,st.st_size,len(res))
+    def frames():
+        return pd.read_csv(TX,low_memory=False),pd.read_csv(CM,low_memory=False),(pd.read_csv(GEO) if GEO.exists() else None)
+    meta=load_metadata(); t=(meta.get('transactions') or {})
+    label=t.get('period_start') or 'current'
+    return res,frames,key,label
+
+def _unexplained_entry(period_key, with_repeats=False):
+    from app.services import unexplained_report as ur
+    res,frames,key,label=_unexplained_sources(period_key)
+    hit=_UNX_CACHE.get('v')
+    entry=hit[1] if hit and hit[0]==key else {'report':ur.build(res),'repeats':None,'label':label}
+    if with_repeats and entry['repeats'] is None:
+        tx,cm,geo=frames()
+        rules=pd.read_csv(RM,low_memory=False) if RM.exists() else None
+        entry['repeats']=ur.repeat_list(tx,cm,rules,(lambda s:_with_geography(s,cm,geo)) if cm is not None else None)
+    _UNX_CACHE['v']=(key,entry)
+    return entry
+
+@router.get('/unexplained')
+def unexplained(period_key:str|None=Query(None)):
+    """Repeat and Unexplained report: per CSP and per CSP x type, how many payable transactions the bank did not pay for
+    (bank paid less / nothing), with types the SBI sheet does not list kept apart. Counts only; the BC report has no
+    transaction reference."""
+    from app.services.unexplained_report import STATUS_LABEL
+    e=_unexplained_entry(period_key); rp=e['report']; ln=rp['lines']
+    show=ln[ln['status'].isin(['PAID_LESS','PAID_NOTHING','NOT_IN_BANK_SHEET'])].copy()
+    show['status_label']=show['status'].map(STATUS_LABEL)
+    return {'summary':rp['summary'],'csp':rec(rp['csp']),'lines':rec(show),'note':rp['note'],
+            'rule':'Repeat = same CSP, same product, same customer account, same day: only the first is paid (on the day\'s combined amount).'}
+
+@router.get('/unexplained/repeats')
+def unexplained_repeats(period_key:str|None=Query(None), search:str|None=None, offset:int=0, limit:int=100):
+    """The repeat transactions one by one (each customer-day: the first, then its repeats), paged."""
+    rows=_unexplained_entry(period_key,with_repeats=True)['repeats']
+    if search:
+        q=search.strip().upper()
+        rows=rows[rows['csp_id'].astype(str).str.upper().str.contains(q,regex=False)|rows['transaction_type'].astype(str).str.upper().str.contains(q,regex=False)]
+    total=len(rows); offset=max(0,offset); limit=max(1,min(limit,500))
+    page=rows.iloc[offset:offset+limit].copy()
+    page['transaction_date']=page['transaction_date'].map(lambda d: d.strftime('%d-%m-%Y %I:%M:%S %p') if pd.notna(d) else None)
+    return {'total':total,'offset':offset,'limit':limit,'rows':rec(page)}
+
+@router.get('/unexplained/export')
+def unexplained_export(period_key:str|None=Query(None)):
+    """The Repeat and Unexplained workbook (5 sheets) for the current workspace or a saved month."""
+    from fastapi.responses import Response
+    from app.services.unexplained_report import to_xlsx
+    import re
+    e=_unexplained_entry(period_key,with_repeats=True)
+    label=str(e['label'])
+    m=re.fullmatch(r'(\d{4})-(\d{2})(?:-\d{2})?',label)
+    pretty=pd.Timestamp(int(m.group(1)),int(m.group(2)),1).strftime('%B %Y') if m else label
+    data=to_xlsx(e['report'],e['repeats'],pretty)
+    name=f"repeat_and_unexplained_{re.sub(r'[^A-Za-z0-9_-]+','_',label[:7] if m else label)}.xlsx"
+    return Response(content=data,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    headers={'Content-Disposition':f'attachment; filename="{name}"','Cache-Control':'no-store'})
+
 _TREND_CACHE={}
 
 @router.get('/variance-trend')

@@ -1,11 +1,12 @@
 from pathlib import Path
+from frontend_source import frontend_source
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_frontend_uses_cookie_session_and_csrf_not_stored_bearer_tokens():
     # V62.6.206: the HttpOnly session cookie replaces bearer tokens kept in localStorage.
-    source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+    source = frontend_source()
     auth = (ROOT / "frontend" / "src" / "auth.jsx").read_text(encoding="utf-8")
     assert "installAuthFetch(API_BASE)" in source and "<AuthGate apiBase={API_BASE}>" in source
     assert 'credentials: "include"' in auth and 'headers.set("X-CSRF-Token", csrfToken)' in auth

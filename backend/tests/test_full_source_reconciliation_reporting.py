@@ -1,4 +1,5 @@
 from pathlib import Path
+from frontend_source import frontend_source
 
 
 def test_social_security_endpoint_exposes_full_source_control_separately():
@@ -10,8 +11,7 @@ def test_social_security_endpoint_exposes_full_source_control_separately():
 
 
 def test_dashboard_labels_valid_and_indicative_totals_separately():
-    src = Path(__file__).parents[2] / "frontend" / "src" / "main.jsx"
-    text = src.read_text(encoding="utf-8")
+    text = frontend_source()
     assert "Expected commission (valid CSPs)" in text
     assert "Full-source expected (indicative)" in text
     assert "Unresolved indicative commission" in text

@@ -1,5 +1,6 @@
 """Dark mode wiring: theme set before first paint, a three-way control in the header, and a generated dark layer."""
 from pathlib import Path
+from frontend_source import frontend_source
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 
@@ -18,7 +19,7 @@ def test_theme_is_applied_before_first_paint_and_survives_blocked_storage():
 
 
 def test_header_has_the_light_dark_system_control():
-    main, ux = _read("src/main.jsx"), _read("src/ux.jsx")
+    main, ux = frontend_source(), _read("src/ux.jsx")
     assert 'import "./dark.css"' in main and "<ThemeControl theme={theme}/>" in main
     assert '"light", "dark", "system"' in ux and "prefers-color-scheme: dark" in ux
 

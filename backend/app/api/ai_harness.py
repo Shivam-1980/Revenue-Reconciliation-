@@ -20,6 +20,8 @@ def investigate(limit: int = Query(100, ge=1, le=500)):
         raise HTTPException(409, "No current reconciliation result. Upload current-period files and run reconciliation first.")
     except ValueError as exc:
         raise HTTPException(409, str(exc))
+    except HTTPException:
+        raise   # e.g. 'upload the current-period files first': a plain message for the user, not a server error
     except Exception as exc:
         logging.getLogger("eko.ai_harness").exception("investigation failed")
         raise HTTPException(500, "Harness investigation failed safely. Details are in the server log.")
@@ -36,6 +38,8 @@ def triage(limit: int = Query(100, ge=1, le=500)):
         raise HTTPException(409, "No current reconciliation result. Upload current-period files and run reconciliation first.")
     except ValueError as exc:
         raise HTTPException(409, str(exc))
+    except HTTPException:
+        raise   # e.g. 'upload the current-period files first': a plain message for the user, not a server error
     except Exception as exc:
         logging.getLogger("eko.ai_harness").exception("triage failed")
         raise HTTPException(500, "Investigation triage failed safely. Details are in the server log.")
@@ -53,6 +57,8 @@ def execute_tool(tool_name: str, payload: dict = Body(default={} )):
         raise HTTPException(409, "Current-period source/result is unavailable. Upload sources and run reconciliation first.")
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+    except HTTPException:
+        raise
     except Exception as exc:
         logging.getLogger("eko.ai_harness").exception("tool failed")
         raise HTTPException(409, "Tool could not complete safely. Details are in the server log.")

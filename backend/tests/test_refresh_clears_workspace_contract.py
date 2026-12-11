@@ -1,4 +1,5 @@
 from pathlib import Path
+from frontend_source import frontend_source
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -11,7 +12,7 @@ def test_refresh_clear_endpoint_is_registered_and_versioned():
 def test_frontend_clears_workspace_only_on_explicit_admin_action():
     # V62.6.217 audit fix: a page load / re-login must never wipe un-reconciled uploads.
     # The wipe is an explicit "Clear workspace" menu item for administrators only.
-    source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+    source = frontend_source()
     assert source.count('/api/workspace/clear-current-data') == 1
     assert 'method:"POST"' in source
     assert 'Clear workspace' in source and 'canClearWorkspace' in source

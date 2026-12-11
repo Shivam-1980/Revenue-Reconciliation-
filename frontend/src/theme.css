@@ -217,3 +217,19 @@ th{font-size:9px}
    form-control defaults (dark patches behind placeholder / select text) whenever the computer is set to dark mode. */
 :root:not([data-theme="dark"]){color-scheme:light}
 :where(:root:not([data-theme="dark"])) :where(input,textarea)::placeholder{color:#64748b;opacity:1}
+
+/* Download / action message, bottom-right; closes by itself. */
+.rr-toast{position:fixed;right:20px;bottom:20px;z-index:60;display:flex;gap:10px;align-items:flex-start;max-width:min(520px,calc(100vw - 40px));padding:12px 14px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;color:#1e3a8a;font-size:13px;line-height:1.45;box-shadow:0 10px 30px rgba(15,23,42,.18)}
+.rr-toast.good{border-color:#bbf7d0;background:#f0fdf4;color:#14532d}
+.rr-toast.warn{border-color:#fed7aa;background:#fff7ed;color:#9a3412}
+.rr-toast span{flex:1;overflow-wrap:anywhere}
+.rr-toast button{border:0;background:none;color:inherit;cursor:pointer;padding:2px;opacity:.7}
+.rr-toast button:hover{opacity:1}
+:root[data-theme="dark"] .rr-toast{background:#14202e;border-color:#27415f;color:#c7d7ec}
+:root[data-theme="dark"] .rr-toast.good{background:#10231a;border-color:#22543a;color:#b5e3c8}
+:root[data-theme="dark"] .rr-toast.warn{background:#2b1e0e;border-color:#503b23;color:#e4ab97}
+/* Repeat transaction rows (Repeat & Unexplained page): the repeats, not the first of the day, are shaded. */
+.rr-analysis-table tr.rr-row-repeat td{background:#fff4d6}
+:root[data-theme="dark"] .rr-analysis-table tr.rr-row-repeat td{background:#2a230f}
+/* CardHeader text labels (not buttons) keep the look but not the pointer. */
+span.text-btn{cursor:default}

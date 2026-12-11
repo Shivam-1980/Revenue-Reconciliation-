@@ -392,7 +392,7 @@ def export_saved_month(period_key: str):
     """
     import pandas as pd
     from io import BytesIO
-    from fastapi.responses import StreamingResponse
+    from fastapi.responses import Response
     from openpyxl.styles import Font, PatternFill, Alignment
     from openpyxl.utils import get_column_letter
     snap = get_reconciliation_history(period_key)
@@ -412,27 +412,36 @@ def export_saved_month(period_key: str):
               ("Transaction_Type", pd.DataFrame(snap.get("transaction_types") or [])),
               ("CSP_Type", pd.DataFrame(snap.get("csp_type") or [])),
               ("Exceptions", pd.DataFrame(snap.get("exceptions") or []))]
+    def _clean(x):
+        # Nested values (lists/dicts) are written as text; text a spreadsheet could read as a formula gets a leading
+        # apostrophe. Done on the frame before writing: walking every written cell afterwards took most of the time.
+        if isinstance(x, (list, dict)):
+            x = json.dumps(x, ensure_ascii=False)
+        if isinstance(x, str) and x.startswith(_FORMULA_PREFIXES):
+            return "'" + x
+        return x
     out = BytesIO()
     with pd.ExcelWriter(out, engine="openpyxl") as w:
         for name, df in sheets:
             if name != "Control_Summary" and df.empty:
                 continue
-            for col in df.columns:  # nested values (lists/dicts) are written as text
-                if df[col].map(lambda x: isinstance(x, (list, dict))).any():
-                    df[col] = df[col].map(lambda x: json.dumps(x, ensure_ascii=False) if isinstance(x, (list, dict)) else x)
+            df = df.copy()
+            for col in df.columns:
+                if df[col].dtype == object or str(df[col].dtype).startswith("string"):
+                    df[col] = df[col].map(_clean)
             df.to_excel(w, index=False, sheet_name=name)
-        for ws in w.book.worksheets:
-            for row in ws.iter_rows():
-                for cell in row:
-                    if isinstance(cell.value, str) and cell.value.startswith(_FORMULA_PREFIXES):
-                        cell.value = "'" + cell.value; cell.data_type = "s"
+            ws = w.book[name]
             ws.freeze_panes = "A2"; ws.auto_filter.ref = ws.dimensions
             for cell in ws[1]:
                 cell.font = Font(bold=True, color="FFFFFF"); cell.fill = PatternFill("solid", fgColor="0F766E")
                 cell.alignment = Alignment(horizontal="center", vertical="center")
-            for col in ws.columns:
-                width = max((len(str(c.value)) for c in list(col)[:300] if c.value is not None), default=0)
-                ws.column_dimensions[get_column_letter(col[0].column)].width = min(max(width + 2, 10), 45)
-    out.seek(0)
-    return StreamingResponse(out, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f"attachment; filename=revenue_reconciliation_{period_key}.xlsx"})
+            head = df.head(300)
+            for j, col in enumerate(df.columns, 1):
+                vals = [v for v in head[col].tolist() if v is not None and not (isinstance(v, float) and pd.isna(v))]
+                width = max([len(str(col))] + [len(str(v)) for v in vals])
+                ws.column_dimensions[get_column_letter(j)].width = min(max(width + 2, 10), 45)
+    data = out.getvalue()
+    # A plain response with Content-Length (not a chunked stream): proxies and browsers then see the full size up front.
+    return Response(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="revenue_reconciliation_{period_key}.xlsx"',
+                             "Cache-Control": "no-store"})
