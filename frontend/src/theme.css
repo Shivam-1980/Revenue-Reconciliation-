@@ -269,3 +269,10 @@ table.rr-xl tr.xl-repeat td{background:#ffc000;color:#3b2a00}
 :root[data-theme="dark"] .rr-export-menu{background:#1b2330;border-color:#3a4659}
 :root[data-theme="dark"] .rr-export-menu button{color:#e6ecf5}:root[data-theme="dark"] .rr-export-menu button:hover{background:#243044}
 :root[data-theme="dark"] .rr-export-menu button span{color:#a9b6c8}
+
+.ux-runprog{position:relative;display:flex;align-items:center;gap:10px;margin:0 0 13px;padding:10px 14px 13px;border:1px solid #b6dcd6;background:#f0faf8;border-radius:var(--radius);color:#0b5f58;font-size:11.5px;overflow:hidden}
+.ux-runprog span{flex:1;line-height:1.45}
+.ux-runprog strong{margin-right:6px}
+.ux-runbar{position:absolute;left:0;bottom:0;height:3px;width:35%;background:#0b8f84;animation:uxrun 1.4s ease-in-out infinite}
+@keyframes uxrun{0%{left:-35%}100%{left:100%}}
+@media (prefers-reduced-motion:reduce){.ux-runbar{animation:none;width:100%;opacity:.4}}

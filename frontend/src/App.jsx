@@ -67,6 +67,7 @@ export function App() {
   const [historyNotice, setHistoryNotice] = useState("");
   const [auditData, setAuditData] = useState(null);
   const [running, setRunning] = useState(false);
+  const [runSecs, setRunSecs] = useState(0);
   const autoRunStarted = useRef(false);
   const [sourceStatus, setSourceStatus] = useState(null);
   const [periodGrain, setPeriodGrain] = useState("day");
@@ -99,6 +100,13 @@ export function App() {
       setTraceRows(d.rows || []); setTraceTotal(d.total || 0); setTraceOffset(offset);
     } catch(e) { setTraceRows([]); setTraceTotal(0); setDataError(friendlyApiError(e, "load transaction trace")); }
   };
+
+  useEffect(() => {
+    if (!running) { setRunSecs(0); return undefined; }
+    const started = Date.now();
+    const t = setInterval(() => setRunSecs(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(t);
+  }, [running]);
 
   const runReconciliation = async (openAudit=false, quiet=false) => {
     setRunning(true);
@@ -631,9 +639,10 @@ The current workspace files are replaced. Nothing needs to be uploaded again; ru
             {viewingHistory && historyPeriods.find(p=>p.period_key===selectedHistory)?.restorable && <button className="enterprise-btn secondary" disabled={historyLoading} title="Bring this month's saved source files back into the workspace (no re-upload)" onClick={()=>void restoreSavedMonth(selectedHistory)}><RefreshCw size={15}/> Restore month files</button>}
             {FILTER_PAGES.includes(active) && <button className="enterprise-btn secondary" aria-expanded={showFilters} onClick={()=>setShowFilters(!showFilters)}><SlidersHorizontal size={15}/> Filters{activeFilterCount>0 ? ` (${activeFilterCount})` : ''}</button>}
             <button className="enterprise-btn secondary" onClick={()=>{setViewingHistory(false);setSelectedHistory("current");setActive('Data Upload')}}><Upload size={15}/> Upload</button>
-            <button className="enterprise-btn primary" onClick={()=>runReconciliation(false)} disabled={running || !sourceStatus?.ready_to_run}>{running?<><RefreshCw size={15} className="spin"/> Running</>:<><Zap size={15}/> Run Reconciliation</>}</button>
+            <button className="enterprise-btn primary" onClick={()=>runReconciliation(false)} disabled={running || !sourceStatus?.ready_to_run}>{running?<><RefreshCw size={15} className="spin"/> Running {runSecs}s</>:<><Zap size={15}/> Run Reconciliation</>}</button>
           </div>
         </div>
+        {running && !autoRunNote && <div className="ux-runprog" role="status" aria-live="polite"><RefreshCw size={15} className="spin"/><span><strong>Reconciliation is running ({runSecs}s)</strong> A full month usually takes about 30 to 60 seconds. You can keep working; results appear here when it finishes.</span><i className="ux-runbar" aria-hidden="true"/></div>}
         {autoRunNote && <div className="ux-autorun" role="status" aria-live="polite">{running?<RefreshCw size={15} className="spin"/>:<Clock3 size={15}/>}<span>{autoRunNote}</span>{!running&&<><button type="button" className="enterprise-btn primary small" onClick={runNowFromBanner}>Run now</button><button type="button" className="enterprise-btn secondary small" onClick={cancelAutoRun}>Cancel auto-run</button></>}</div>}
         {historyNotice && !viewingHistory && <div className="history-view-banner"><div><strong>Monthly history status</strong><span>{historyNotice}</span></div><button className="enterprise-btn secondary" onClick={()=>void loadHistoryList()}>Refresh history</button></div>}
         {viewingHistory && <div className="history-view-banner"><div><strong>Viewing saved reconciliation: {summary?.historical_period_label || selectedHistory}</strong><span>{summary?.historical_note ? summary.historical_note + " To restore full CSP-wise, transaction-type and exception details, upload that month's original source files in the current workspace and rerun reconciliation; the new full snapshot will replace this summary-only entry. · " : "Full read-only historical snapshot · "}saved {summary?.historical_saved_at ? new Date(summary.historical_saved_at).toLocaleString() : "previously"}. Current uploads and current-period calculations are unchanged.</span></div><button className="enterprise-btn secondary" onClick={()=>void showHistoricalPeriod("current")}>Return to current workspace</button></div>}
