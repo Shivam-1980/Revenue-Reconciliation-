@@ -367,7 +367,6 @@ def restore_saved_month(period_key: str, request: Request = None):
             "message": f"{result['period_label']} sources restored. Run reconciliation to recalculate with the current approved SBI rules."}
 
 
-@router.get("/{period_key}")
 def _with_unexplained_headline(snap):
     """Months saved before the Repeat and Unexplained totals joined the summary get them from their stored rows."""
     try:
@@ -392,6 +391,41 @@ def get_reconciliation_history(period_key: str):
         if legacy is not None:
             return legacy
         raise
+
+
+# A saved month is a 20 MB file. Opening it re-read, re-parsed and re-serialised all of it each time (about a second of
+# server time before the download even starts). The finished response body is kept per file version instead: three
+# months at most (about 60 MB), and a changed or re-saved file is a new key, so it can never serve stale data.
+_BODY_CACHE: dict = {}
+_BODY_CACHE_MAX = 3
+
+
+@router.get("/{period_key}")
+def history_detail(period_key: str):
+    from fastapi.responses import Response
+    key = None
+    if PERIOD_RE.fullmatch(period_key):
+        path = HISTORY_DIR / f"{period_key}.json"
+        try:
+            st = path.stat()
+            key = (str(path), st.st_mtime_ns, st.st_size)
+        except OSError:
+            key = None
+    if key is not None and key in _BODY_CACHE:
+        body = _BODY_CACHE.pop(key)
+        _BODY_CACHE[key] = body                       # most recently used last
+        return Response(content=body, media_type="application/json")
+    data = get_reconciliation_history(period_key)
+    if key is None:
+        return data
+    try:
+        body = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError):
+        return data                                  # something JSON cannot carry plainly: let FastAPI encode it as before
+    _BODY_CACHE[key] = body
+    while len(_BODY_CACHE) > _BODY_CACHE_MAX:
+        _BODY_CACHE.pop(next(iter(_BODY_CACHE)))
+    return Response(content=body, media_type="application/json")
 
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@")

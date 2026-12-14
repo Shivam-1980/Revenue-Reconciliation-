@@ -103,3 +103,54 @@ def test_endpoint_for_the_current_workspace_asks_to_run_the_reconciliation_first
     with pytest.raises(HTTPException) as e:
         H.report_pdf("current")
     assert e.value.status_code == 409 and "Run the reconciliation" in e.value.detail
+
+
+def test_a_saved_month_opens_through_the_http_route(tmp_path, monkeypatch):
+    """GET /history/{key} must take the month from the URL alone (a decorator once ended up on a helper, which made every
+    saved month answer 422 'field required')."""
+    import json
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api import reconciliation_history as H
+    monkeypatch.setattr(H, "HISTORY_DIR", tmp_path)
+    snap = _snapshot()
+    snap["reconciliation_rows"] = [{"csp_id": "1A850001", "transaction_type": "MONEY TRANSFER", "join_type": "MONEY TRANSFER",
+                                    "successful_transactions": 10, "repeat_transactions": 1, "report_base": 8, "is_supplemental": False}]
+    (tmp_path / "2099-01.json").write_text(json.dumps(snap), encoding="utf-8")
+    app = FastAPI()
+    app.include_router(H.router, prefix="/api/reconciliation/history")
+    c = TestClient(app)
+    r = c.get("/api/reconciliation/history/2099-01")
+    assert r.status_code == 200, r.text
+    assert r.json()["summary"]["unexplained_transactions"] == 1          # 10 done - 1 repeat - 8 paid
+    assert c.get("/api/reconciliation/history/2098-12").status_code == 404
+    assert c.get("/api/reconciliation/history/2099-01/report").status_code == 200
+    assert c.get("/api/reconciliation/history").status_code == 200
+
+
+def test_a_saved_month_is_served_from_its_cached_body_until_the_file_changes(tmp_path, monkeypatch):
+    import json
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api import reconciliation_history as H
+    monkeypatch.setattr(H, "HISTORY_DIR", tmp_path)
+    H._BODY_CACHE.clear()
+    snap = _snapshot()
+    path = tmp_path / "2099-01.json"
+    path.write_text(json.dumps(snap), encoding="utf-8")
+    app = FastAPI(); app.include_router(H.router, prefix="/h")
+    c = TestClient(app)
+    first = c.get("/h/2099-01")
+    assert first.status_code == 200 and len(H._BODY_CACHE) == 1
+    calls = []
+    real = H.get_reconciliation_history
+    monkeypatch.setattr(H, "get_reconciliation_history", lambda k: calls.append(k) or real(k))
+    assert c.get("/h/2099-01").content == first.content and calls == []         # second open: no re-read
+    snap["summary"]["successful_transactions"] = 12345
+    path.write_text(json.dumps(snap), encoding="utf-8")                          # the month is saved again
+    assert c.get("/h/2099-01").json()["summary"]["successful_transactions"] == 12345 and calls == ["2099-01"]
+    for n in range(2, 7):                                                        # never more than three months kept
+        (tmp_path / f"2099-0{n}.json").write_text(json.dumps(snap), encoding="utf-8")
+        assert c.get(f"/h/2099-0{n}").status_code == 200
+    assert len(H._BODY_CACHE) <= 3
+    H._BODY_CACHE.clear()
