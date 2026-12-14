@@ -54,7 +54,7 @@ def test_empty_result_gives_an_empty_report():
     assert rp["summary"]["unexplained"] == 0 and rp["lines"].empty and rp["csp"].empty
 
 
-def test_workbook_has_five_sheets_and_neutralises_formulas():
+def test_workbook_has_six_sheets_and_neutralises_formulas():
     res = _result()
     res.loc[0, "csp_id"] = "=HYPERLINK(1)"
     rp = ur.build(res)
@@ -65,7 +65,7 @@ def test_workbook_has_five_sheets_and_neutralises_formulas():
                           "repeat": True, "customer_account": "XXXXXX12", "transaction_date": pd.Timestamp("2026-08-05 11:00"),
                           "transaction_id": "R2", "amount": 200.0, "day_amount": 300.0, "day_count": 2}])
     wb = load_workbook(io.BytesIO(ur.to_xlsx(rp, reps, "August 2026")))
-    assert wb.sheetnames == ["1. Explanation", "2. CSP wise", "3. Repeat transactions", "4. Unexplained", "5. Not in SBI sheet"]
+    assert wb.sheetnames == ["1. Explanation", "2. CSP wise", "3. Repeat transactions", "4. Unexplained", "5. Not in SBI sheet", "6. Product wise difference"]
     assert wb["1. Explanation"]["B7"].value == 15
     values = [c.value for row in wb["4. Unexplained"].iter_rows(min_row=5) for c in row]
     assert "'=HYPERLINK(1)" in values and "=HYPERLINK(1)" not in values
@@ -136,3 +136,55 @@ def test_types_the_reconciliation_does_not_carry_are_counted_as_not_in_sbi_sheet
     assert rp["summary"]["not_in_bank_sheet"] == 3 and rp["summary"]["unexplained"] == 0
     assert rp["summary"]["not_in_bank_sheet_types"] == ["CUSTOMER ENROLL FOR SSS"]
     assert rp["summary"]["transactions"] == 13
+
+
+def test_product_table_adds_up_to_the_unexplained_lines():
+    ln = ur.lines(_result())
+    pt = ur.product_table(ln).set_index("transaction_type")
+    s = ur.summary(ln)
+    cmp_ = pt[pt["compared"]]
+    assert int(cmp_["not_received"].sum()) == s["unexplained"]
+    assert int(cmp_["repeats"].sum()) == int(ln.loc[~ln["status"].eq("NOT_IN_BANK_SHEET"), "repeats"].sum())
+    assert int(cmp_["bank_paid_more"].sum()) == s["bank_paid_more"]
+    mt = pt.loc["MONEY TRANSFER"]
+    assert (mt["successful"], mt["repeats"], mt["payable"], mt["bank_paid"], mt["not_received"], mt["csps_short"]) == (120, 10, 110, 100, 10, 1)
+    atm = pt.loc["ATM DEPOSIT"]
+    assert (atm["not_received"], atm["csps_short"], atm["bank_paid"]) == (5, 1, 0)        # no bank line counts as bank paid 0
+    assert pt.loc["AEPS ONUS WITHDRAWAL", "bank_paid_more"] == 2 and pt.loc["AEPS ONUS WITHDRAWAL", "net"] == -2
+    ppf = pt.loc["PPF SSA TXN"]
+    assert not ppf["compared"] and ppf["not_received"] == 0 and ppf["successful"] == 7
+
+
+def test_product_table_is_in_the_report_and_the_workbook():
+    rep = ur.build(_result())
+    assert len(rep["product"]) == len(ur.product_table(rep["lines"]))
+    wb = load_workbook(io.BytesIO(ur.to_xlsx(rep, None, "October 2026")))
+    assert "6. Product wise difference" in wb.sheetnames
+    q = wb["6. Product wise difference"]
+    first = [q.cell(5, j).value for j in range(1, 10)]
+    assert first[0] == "MONEY TRANSFER" and first[5] == 10        # sorted by NOT RECEIVED, largest first
+    assert q.cell(4, 6).value.startswith("NOT RECEIVED")
+
+
+def test_product_table_of_an_empty_month():
+    assert ur.product_table(pd.DataFrame()).empty
+
+
+def test_headline_has_the_same_totals_as_the_summary():
+    res = _result()
+    h = ur.headline(res)
+    sm = ur.summary(ur.lines(res))
+    assert h["unexplained_transactions"] == sm["unexplained"] == 15
+    assert (h["unexplained_paid_less"], h["unexplained_paid_nothing"]) == (10, 5)
+    assert h["unexplained_repeats"] == sm["repeats"]
+    assert ur.headline(pd.DataFrame())["unexplained_transactions"] == 0
+
+
+def test_saved_month_without_the_headline_gets_it_from_its_rows():
+    from app.api import reconciliation_history as rh
+    snap = {"summary": {"successful_transactions": 1}, "reconciliation_rows": _result().to_dict("records")}
+    out = rh._with_unexplained_headline(snap)
+    assert out["summary"]["unexplained_transactions"] == 15
+    keep = {"summary": {"unexplained_transactions": 7}, "reconciliation_rows": _result().to_dict("records")}
+    assert rh._with_unexplained_headline(keep)["summary"]["unexplained_transactions"] == 7     # never overwritten
+    assert rh._with_unexplained_headline({"summary": {}}) == {"summary": {}}                  # summary-only months are left alone

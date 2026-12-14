@@ -9,6 +9,7 @@ import { fmt } from "../lib/format.js";
 // downloadable workbook; the bank gives counts only, so the page never claims to know WHICH transaction is missing.
 const TABS = [
   ["csp", "By CSP"],
+  ["product", "By product"],
   ["lines", "Unexplained lines"],
   ["repeats", "Repeat transactions"],
   ["notinbank", "Not in SBI sheet"],
@@ -59,7 +60,10 @@ export function UnexplainedView({ periodKey = null, monthLabel = "", onToast = (
   const products = useMemo(() => [...new Set(allUnexplained.map(r => r.transaction_type))].sort(), [allUnexplained]);
   const unexplainedRows = useMemo(() => allUnexplained.filter(r => match(r) && (!prod || r.transaction_type === prod) && (!what || r.status === what)), [allUnexplained, q, prod, what]);
   const notInBankRows = useMemo(() => (data?.lines || []).filter(r => r.status === "NOT_IN_BANK_SHEET" && match(r)), [data, q]);
-  const list = tab === "csp" ? cspRows : tab === "lines" ? unexplainedRows : tab === "notinbank" ? notInBankRows : (reps?.rows || []);
+  const productRows = useMemo(() => (data?.product || []).filter(r => !q || String(r.transaction_type).toUpperCase().includes(q)), [data, q]);
+  const productCompared = productRows.filter(r => r.compared), productApart = productRows.filter(r => !r.compared);
+  const sumP = k => productCompared.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+  const list = tab === "csp" ? cspRows : tab === "product" ? productRows : tab === "lines" ? unexplainedRows : tab === "notinbank" ? notInBankRows : (reps?.rows || []);
   const total = tab === "repeats" ? (reps?.total || 0) : list.length;
   // The CSP / unexplained / not-in-SBI tabs show every row, like the Excel sheet (a scrolling table with a fixed header); only the repeat list is paged.
   const page = list;
@@ -101,6 +105,17 @@ export function UnexplainedView({ periodKey = null, monthLabel = "", onToast = (
         <div className="rr-xl-title">Repeat and Unexplained count for each CSP</div>
         <table className="rr-xl"><thead><tr><th>CSP ID</th><th>Repeat transactions</th><th>Unexplained (bank paid less)</th><th>Bank paid nothing</th><th>Total NOT RECEIVED (unexplained)</th><th>Not in SBI sheet</th></tr></thead>
         <tbody>{page.map(r => <tr key={r.csp_id}><td className="l">{r.csp_id}</td><td>{fmt(r.repeats)}</td><td>{fmt(r.paid_less)}</td><td>{fmt(r.paid_nothing)}</td><td className={r.unexplained ? "xl-less" : ""}><b>{fmt(r.unexplained)}</b></td><td>{r.not_in_bank_sheet ? fmt(r.not_in_bank_sheet) : "-"}</td></tr>)}</tbody></table></>}
+      {tab === "product" && <>
+        <div className="rr-xl-title">PRODUCT WISE DIFFERENCE - how many transactions did not get commission, per product</div>
+        <div className="rr-xl-sub">NOT RECEIVED = for each CSP, commission due minus what the bank paid, where the bank paid less (or nothing). Bank paid MORE is counted separately and does not reduce NOT RECEIVED.</div>
+        <table className="rr-xl"><thead><tr><th>Product</th><th>Transactions done</th><th>Repeat (not payable)</th><th>Commission due on</th><th>Bank paid on</th><th>NOT RECEIVED (bank paid less)</th><th>Bank paid MORE</th><th>Net (due - bank paid)</th><th>CSPs short</th></tr></thead>
+        <tbody>{productCompared.map(r => <tr key={r.transaction_type}><td className="l">{r.transaction_type}</td><td>{fmt(r.successful)}</td><td>{fmt(r.repeats)}</td><td>{fmt(r.payable)}</td><td>{fmt(r.bank_paid)}</td><td className={r.not_received ? "xl-less" : ""}><b>{fmt(r.not_received)}</b></td><td>{fmt(r.bank_paid_more)}</td><td>{fmt(r.net)}</td><td>{fmt(r.csps_short)}</td></tr>)}
+          {productCompared.length > 0 && <tr className="xl-total"><td className="l"><b>TOTAL</b></td>{["successful", "repeats", "payable", "bank_paid", "not_received", "bank_paid_more", "net", "csps_short"].map(k => <td key={k}><b>{fmt(sumP(k))}</b></td>)}</tr>}
+        </tbody></table>
+        {productApart.length > 0 && <>
+          <div className="rr-xl-sub">Not compared with the bank (the product is not in SBI's commission sheet)</div>
+          <table className="rr-xl"><thead><tr><th>Product</th><th>Transactions done</th><th>Repeat (not payable)</th><th>Commission due on</th></tr></thead>
+          <tbody>{productApart.map(r => <tr key={r.transaction_type}><td className="l">{r.transaction_type}</td><td>{fmt(r.successful)}</td><td>{fmt(r.repeats)}</td><td>{fmt(r.payable)}</td></tr>)}</tbody></table></>}</>}
       {tab === "lines" && <>
         <div className="rr-xl-title">UNEXPLAINED - how many transactions got no commission, per CSP + product</div>
         <div className="rr-xl-sub">Total not received: {fmt(s?.unexplained || 0)}. <span className="xl-key xl-less">Red</span> = bank paid less. <span className="xl-key xl-nothing">Dark red</span> = bank paid nothing.</div>

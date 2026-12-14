@@ -774,7 +774,7 @@ def unexplained(period_key:str|None=Query(None)):
     e=_unexplained_entry(period_key); rp=e['report']; ln=rp['lines']
     show=ln[ln['status'].isin(['PAID_LESS','PAID_NOTHING','NOT_IN_BANK_SHEET'])].copy()
     show['status_label']=show['status'].map(STATUS_LABEL)
-    return {'summary':rp['summary'],'csp':rec(rp['csp']),'lines':rec(show),'note':rp['note'],
+    return {'summary':rp['summary'],'csp':rec(rp['csp']),'product':rec(rp['product']),'lines':rec(show),'note':rp['note'],
             'rule':'Repeat = same CSP, same product, same customer account, same day: only the first is paid (on the day\'s combined amount).'}
 
 @router.get('/unexplained/repeats')
@@ -791,7 +791,7 @@ def unexplained_repeats(period_key:str|None=Query(None), search:str|None=None, o
 
 @router.get('/unexplained/export')
 def unexplained_export(period_key:str|None=Query(None)):
-    """The Repeat and Unexplained workbook (5 sheets) for the current workspace or a saved month."""
+    """The Repeat and Unexplained workbook (6 sheets) for the current workspace or a saved month."""
     from fastapi.responses import Response
     from app.services.unexplained_report import to_xlsx
     import re

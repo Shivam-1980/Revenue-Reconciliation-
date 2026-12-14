@@ -368,9 +368,23 @@ def restore_saved_month(period_key: str, request: Request = None):
 
 
 @router.get("/{period_key}")
+def _with_unexplained_headline(snap):
+    """Months saved before the Repeat and Unexplained totals joined the summary get them from their stored rows."""
+    try:
+        summary = snap.get("summary") if isinstance(snap, dict) else None
+        rows = snap.get("reconciliation_rows") if isinstance(snap, dict) else None
+        if isinstance(summary, dict) and rows and "unexplained_transactions" not in summary:
+            import pandas as pd
+            from app.services.unexplained_report import headline
+            summary.update(headline(pd.DataFrame(rows)))
+    except Exception:
+        logger.exception("Could not add the Repeat and Unexplained totals to a saved month")
+    return snap
+
+
 def get_reconciliation_history(period_key: str):
     try:
-        return _load_snapshot(period_key)
+        return _with_unexplained_headline(_load_snapshot(period_key))
     except HTTPException as exc:
         if exc.status_code != 404:
             raise

@@ -7,7 +7,7 @@ const ok = (body, status = 200) => ({
 export const summary = {
   successful_transactions: 1200, total_successful_transactions: 1200, transaction_amount: 5000000,
   matched_groups: 60, count_matched_groups: 60, count_mismatch_groups: 20, count_control_groups: 80, reconciliation_groups_compared: 100,
-  missing_commission_groups: 3, missing_commission_claim_amount: 528.25, missing_commission_claim_transactions: 67, count_bc_lower_groups: 15, count_bc_lower_transactions: 120, count_bc_higher_groups: 5, count_bc_higher_transactions: 9, rate_master_missing_groups: 2, unmapped_groups: 1, bc_only_transaction_groups: 0, shortfall_groups: 5, excess_groups: 2,
+  missing_commission_groups: 3, unexplained_transactions: 25, unexplained_paid_less: 20, unexplained_paid_nothing: 5, unexplained_repeats: 30, missing_commission_claim_amount: 528.25, missing_commission_claim_transactions: 67, count_bc_lower_groups: 15, count_bc_lower_transactions: 120, count_bc_higher_groups: 5, count_bc_higher_transactions: 9, rate_master_missing_groups: 2, unmapped_groups: 1, bc_only_transaction_groups: 0, shortfall_groups: 5, excess_groups: 2,
   reconciliation_rate: 75, count_match_rate: 75, financial_match_rate: 70,
   expected_commission_comparable: 100000, verified_expected_commission: 100000, actual_comparable_commission: 98000, comparable_variance: 2000,
   bc_reported_gross_commission: 110000, bc_report_total_commission: 110000, penalty_amount: 2000,
@@ -77,6 +77,11 @@ export function installFakeBackend({ withData = true, upload = "ok", history = f
       summary: { transactions: 1200, repeats: 30, payable: 1170, unexplained: 25, paid_less: 20, paid_nothing: 5, not_in_bank_sheet: 7, bank_paid_more: 3,
         unexplained_lines: 2, unexplained_csps: 2, not_in_bank_sheet_types: ["PPF SSA TXN"] },
       csp: [{ csp_id: "1A850001", repeats: 20, paid_less: 15, paid_nothing: 5, unexplained: 20, not_in_bank_sheet: 7 }, { csp_id: "1A850002", repeats: 10, paid_less: 5, paid_nothing: 0, unexplained: 5, not_in_bank_sheet: 0 }],
+      product: [
+        { transaction_type: "MONEY TRANSFER", compared: true, successful: 100, repeats: 10, payable: 90, bank_paid: 75, not_received: 15, bank_paid_more: 0, net: 15, csps_short: 1 },
+        { transaction_type: "ATM DEPOSIT", compared: true, successful: 5, repeats: 0, payable: 5, bank_paid: 0, not_received: 5, bank_paid_more: 0, net: 5, csps_short: 1 },
+        { transaction_type: "PPF SSA TXN", compared: false, successful: 7, repeats: 0, payable: 7, bank_paid: 0, not_received: 0, bank_paid_more: 0, net: 0, csps_short: 0 },
+      ],
       lines: [
         { csp_id: "1A850001", transaction_type: "MONEY TRANSFER", bank_type: "MONEY TRANSFER", successful: 100, repeats: 10, payable: 90, bank_paid: 75, not_received: 15, bank_paid_more: 0, status: "PAID_LESS", status_label: "Bank paid less" },
         { csp_id: "1A850001", transaction_type: "ATM DEPOSIT", bank_type: "MATM ONUS DEPOSIT", successful: 5, repeats: 0, payable: 5, bank_paid: null, not_received: 5, bank_paid_more: 0, status: "PAID_NOTHING", status_label: "Bank paid nothing" },

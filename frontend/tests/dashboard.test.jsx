@@ -143,6 +143,8 @@ describe("dashboard", () => {
     await until(() => /Exception Breakdown|Why groups are not reconciled/i.test(text()), "the exception breakdown");
     const t = text();
     expect(t).toMatch(/15 groups: BC count lower, 120 txns to claim from bank/);
+    expect(t).toMatch(/Not received \(Repeat & Unexplained\)\s*25/);
+    expect(t).toMatch(/bank paid less 20 \+ bank paid nothing 5, after removing 30 repeats/);
     expect(t).toMatch(/5 groups: BC count higher, 9 txns to verify on our side/);
     expect(t).toMatch(/Bank paid nothing · claim .*528\.25 for 67 txns/);
   });
@@ -232,6 +234,12 @@ describe("dashboard", () => {
     await until(() => /UNEXPLAINED \(not received\)/.test(text()), "the summary counts");
     expect(text()).toMatch(/1A850001/);
     const tab = (name) => [...document.querySelectorAll(".rr-seg button")].find((b) => b.textContent === name);
+    click(tab("By product"));
+    await until(() => /PRODUCT WISE DIFFERENCE/.test(text()) && /TOTAL/.test(text()), "the product wise table");
+    expect(text()).toMatch(/Not compared with the bank/);
+    const totalRow = document.querySelector("tr.xl-total");
+    expect(totalRow.textContent).toMatch(/105/);          // 100 + 5 transactions done in the two compared products
+    expect(totalRow.textContent).toMatch(/20/);           // 15 + 5 NOT RECEIVED
     click(tab("Unexplained lines"));
     await until(() => /Bank paid nothing/.test(text()) && /ATM DEPOSIT/.test(text()), "the unexplained lines");
     expect(text()).not.toMatch(/PPF SSA TXN\s*-?\s*Bank paid/);   // not-in-SBI types are not unexplained

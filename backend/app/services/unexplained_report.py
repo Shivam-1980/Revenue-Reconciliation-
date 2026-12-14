@@ -136,6 +136,29 @@ def csp_table(ln: pd.DataFrame) -> pd.DataFrame:
     return t.sort_values(["unexplained", "repeats", "csp_id"], ascending=[False, False, True]).reset_index(drop=True)[cols]
 
 
+def product_table(ln: pd.DataFrame) -> pd.DataFrame:
+    """Per product: transactions done, repeats, commission due, what the bank paid, how many were NOT RECEIVED (bank paid
+    less or nothing, per CSP) and how many the bank paid MORE for. Products the SBI sheet does not list are kept below,
+    with no bank figures. The same numbers as the Unexplained lines, so the product totals always add up to them."""
+    cols = ["transaction_type", "compared", "successful", "repeats", "payable", "bank_paid", "not_received",
+            "bank_paid_more", "net", "csps_short"]
+    if ln is None or ln.empty:
+        return pd.DataFrame(columns=cols)
+    comp = ~ln["status"].eq("NOT_IN_BANK_SHEET")
+    short = ln["status"].isin(["PAID_LESS", "PAID_NOTHING"])
+    t = ln.assign(compared=comp, _short=short.astype(int),
+                  bank_paid=pd.to_numeric(ln["bank_paid"], errors="coerce").fillna(0)).groupby("transaction_type", as_index=False).agg(
+        compared=("compared", "first"), successful=("successful", "sum"), repeats=("repeats", "sum"), payable=("payable", "sum"),
+        bank_paid=("bank_paid", "sum"), not_received=("not_received", "sum"), bank_paid_more=("bank_paid_more", "sum"),
+        csps_short=("_short", "sum"))
+    t.loc[~t["compared"], ["bank_paid", "not_received", "bank_paid_more", "csps_short"]] = 0
+    t["net"] = (t["payable"] - t["bank_paid"]).where(t["compared"], 0)
+    for c in ("successful", "repeats", "payable", "bank_paid", "not_received", "bank_paid_more", "net", "csps_short"):
+        t[c] = t[c].round().astype(int)
+    t = t.sort_values(["compared", "not_received", "successful"], ascending=[False, False, False])
+    return t.reset_index(drop=True)[cols]
+
+
 def summary(ln: pd.DataFrame) -> dict:
     if ln is None or ln.empty:
         return {"transactions": 0, "repeats": 0, "payable": 0, "unexplained": 0, "paid_less": 0, "paid_nothing": 0,
@@ -152,6 +175,15 @@ def summary(ln: pd.DataFrame) -> dict:
         "unexplained_lines": int(unx.sum()), "unexplained_csps": int(ln.loc[unx, "csp_id"].nunique()),
         "not_in_bank_sheet_types": sorted(ln.loc[nib, "transaction_type"].dropna().astype(str).unique().tolist()),
     }
+
+
+def headline(result: pd.DataFrame | None) -> dict:
+    """The Repeat and Unexplained totals for a reconciliation result, under the names the summary carries them by, so
+    the Reconciliation page can show the same numbers as the Repeat and Unexplained page and the workbook."""
+    s = summary(lines(result)) if result is not None and not result.empty else summary(None)
+    return {"unexplained_transactions": s["unexplained"], "unexplained_paid_less": s["paid_less"],
+            "unexplained_paid_nothing": s["paid_nothing"], "unexplained_repeats": s["repeats"],
+            "unexplained_bank_paid_more": s["bank_paid_more"], "unexplained_lines": s["unexplained_lines"]}
 
 
 def not_compared(result: pd.DataFrame | None, tx: pd.DataFrame | None) -> pd.DataFrame:
@@ -179,7 +211,7 @@ def not_compared(result: pd.DataFrame | None, tx: pd.DataFrame | None) -> pd.Dat
 
 def build(result: pd.DataFrame | None, not_compared_rows: pd.DataFrame | None = None) -> dict:
     ln = lines(result, not_compared_rows)
-    return {"summary": summary(ln), "lines": ln, "csp": csp_table(ln), "note": NOTE}
+    return {"summary": summary(ln), "lines": ln, "csp": csp_table(ln), "product": product_table(ln), "note": NOTE}
 
 
 def repeat_list(tx: pd.DataFrame | None, cm: pd.DataFrame | None, rules: pd.DataFrame | None, with_geography=None) -> pd.DataFrame:
@@ -259,8 +291,8 @@ def _safe(v):
 
 
 def to_xlsx(report: dict, repeats: pd.DataFrame | None, period_label: str) -> bytes:
-    """The same five sheets as the hand-made monthly workbook: explanation, CSP wise, repeat transactions,
-    unexplained lines and the types not in the SBI sheet."""
+    """The sheets of the hand-made monthly workbook: explanation, CSP wise, repeat transactions, unexplained lines,
+    the types not in the SBI sheet and the product wise difference."""
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
     s, ln, csp = report["summary"], report["lines"], report["csp"]
@@ -300,8 +332,9 @@ def to_xlsx(report: dict, repeats: pd.DataFrame | None, period_label: str) -> by
     a["A17"] = "4. Unexplained  -  how many were not received for each CSP + product"
     a["A18"] = (f"5. Not in SBI sheet  -  {types} ({s['not_in_bank_sheet']:,} transactions; the SBI sheet has no line for "
                 "these, so they are kept OUT of Unexplained)")
-    a["A19"] = "Note: " + NOTE
-    a["A19"].font = Font(italic=True, color="C00000")
+    a["A19"] = "6. Product wise difference  -  per product: done, repeat, due, bank paid, NOT RECEIVED, bank paid more"
+    a["A20"] = "Note: " + NOTE
+    a["A20"].font = Font(italic=True, color="C00000")
     a.column_dimensions["A"].width = 40
     a.column_dimensions["B"].width = 12
     a.column_dimensions["C"].width = 110
@@ -398,6 +431,41 @@ def to_xlsx(report: dict, repeats: pd.DataFrame | None, period_label: str) -> by
         col = chr(64 + j)
         n.cell(t, j, f"=SUM({col}5:{col}{t - 1})" if t > 5 else 0).font = bold
     n.freeze_panes = "A5"
+
+    pr = report.get("product")
+    if pr is not None and len(pr):
+        q = wb.create_sheet("6. Product wise difference")
+        q["A1"] = f"PRODUCT WISE DIFFERENCE - {period_label}"
+        q["A1"].font = Font(bold=True, size=13, color="1F4E78")
+        q["A2"] = ("NOT RECEIVED = for each CSP, commission due minus what the bank paid, where the bank paid less (or nothing). "
+                   "Bank paid MORE is counted separately and does not reduce NOT RECEIVED.")
+        q["A2"].font = Font(italic=True, color="595959")
+        _style_head(q, 4, ["Product", "Transactions done", "Repeat (not payable)", "Commission due on", "Bank paid on",
+                           "NOT RECEIVED (bank paid less)", "Bank paid MORE", "Net (due - bank paid)", "CSPs short"],
+                    [30, 14, 14, 14, 14, 18, 14, 16, 12])
+        cmpd = pr[pr["compared"]]
+        r = 4
+        for r, x in enumerate(cmpd.itertuples(index=False), 5):
+            vals = [x.transaction_type, int(x.successful), int(x.repeats), int(x.payable), int(x.bank_paid),
+                    int(x.not_received), int(x.bank_paid_more), f"=D{r}-E{r}", int(x.csps_short)]
+            for j, v in enumerate(vals, 1):
+                cell = q.cell(r, j, _safe(v))
+                if j == 6 and x.not_received:
+                    cell.fill = red
+                    cell.font = bold
+        t = r + 1
+        q.cell(t, 1, "TOTAL").font = bold
+        for j in range(2, 10):
+            col = chr(64 + j)
+            q.cell(t, j, f"=SUM({col}5:{col}{t - 1})" if t > 5 else 0).font = bold
+        nc = pr[~pr["compared"]]
+        if len(nc):
+            q.cell(t + 3, 1, "Not compared with the bank (product is not in SBI's commission sheet)").font = bold
+            _style_head(q, t + 4, ["Product", "Transactions done", "Repeat (not payable)", "Commission due on"], [30, 14, 14, 14])
+            for r2, x in enumerate(nc.itertuples(index=False), t + 5):
+                for j, v in enumerate([x.transaction_type, int(x.successful), int(x.repeats), int(x.payable)], 1):
+                    q.cell(r2, j, _safe(v))
+        q.freeze_panes = "B5"
 
     out = BytesIO()
     wb.save(out)

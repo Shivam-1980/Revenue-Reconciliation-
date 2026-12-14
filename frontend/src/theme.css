@@ -276,3 +276,5 @@ table.rr-xl tr.xl-repeat td{background:#ffc000;color:#3b2a00}
 .ux-runbar{position:absolute;left:0;bottom:0;height:3px;width:35%;background:#0b8f84;animation:uxrun 1.4s ease-in-out infinite}
 @keyframes uxrun{0%{left:-35%}100%{left:100%}}
 @media (prefers-reduced-motion:reduce){.ux-runbar{animation:none;width:100%;opacity:.4}}
+
+.rr-xl tr.xl-total td{background:#ddebf7;border-top:2px solid #1f4e78}
