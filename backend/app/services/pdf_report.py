@@ -401,15 +401,20 @@ def _coverage(s):
             k = p.get("status") if p.get("status") in sums else "RECONCILED"
             sums[k] += f(p.get("bc_commission")); cnt[k] += 1
         total = sum(sums.values()) or 1
-        out.append(stacked_bar([("Reconciled with our data", sums["RECONCILED"], GREEN), ("Monthly incentive controls", sums["MONTHLY_CONTROL"], NAVY),
-                                ("Our data not available", sums["DATA_NOT_AVAILABLE"], RED)]))
+        checked = sums["RECONCILED"] + sums["MONTHLY_CONTROL"]
+        n_checked = cnt["RECONCILED"] + cnt["MONTHLY_CONTROL"]
+        out.append(stacked_bar([("Checked (transaction data or monthly incentive rule)", checked, GREEN),
+                                ("Not checkable: our data not available", sums["DATA_NOT_AVAILABLE"], RED)]))
+        sh = lambda v: pct(v / total * 100)
         rows = [["Group", "Products", "BC commission", "Share"],
-                ["Reconciled with our transaction data", num(cnt["RECONCILED"]), rs(sums["RECONCILED"]), pct(sums["RECONCILED"] / total * 100)],
-                ["Monthly incentives and reimbursements (own rule)", num(cnt["MONTHLY_CONTROL"]), rs(sums["MONTHLY_CONTROL"]), pct(sums["MONTHLY_CONTROL"] / total * 100)],
-                ["Our data not available (cannot be checked)", num(cnt["DATA_NOT_AVAILABLE"]), rs(sums["DATA_NOT_AVAILABLE"]), pct(sums["DATA_NOT_AVAILABLE"] / total * 100)],
+                ["Checked", num(n_checked), rs(checked), sh(checked)],
+                ["   of which: reconciled with our transaction data", num(cnt["RECONCILED"]), rs(sums["RECONCILED"]), sh(sums["RECONCILED"])],
+                ["   of which: monthly incentives and reimbursements (own rule)", num(cnt["MONTHLY_CONTROL"]), rs(sums["MONTHLY_CONTROL"]), sh(sums["MONTHLY_CONTROL"])],
+                ["Not checkable: our data not available", num(cnt["DATA_NOT_AVAILABLE"]), rs(sums["DATA_NOT_AVAILABLE"]), sh(sums["DATA_NOT_AVAILABLE"])],
                 ["Total (equals BC gross commission)", num(len(prods)), rs(total), "100%"]]
         out.append(table(rows, [CONTENT_W - 92 * mm, 20 * mm, 44 * mm, 28 * mm], align_right=(1, 2, 3),
-                         extra=[("BACKGROUND", (0, 3), (-1, 3), colors.HexColor("#fbe9e7")), ("FONTNAME", (0, 4), (-1, 4), "Helvetica-Bold")]))
+                         extra=[("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"), ("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#e8f6ee")),
+                                ("BACKGROUND", (0, 4), (-1, 4), colors.HexColor("#fbe9e7")), ("FONTNAME", (0, 5), (-1, 5), "Helvetica-Bold")]))
     return [KeepTogether(out)] if out else []
 
 
