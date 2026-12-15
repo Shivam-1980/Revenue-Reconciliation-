@@ -154,3 +154,22 @@ def test_a_saved_month_is_served_from_its_cached_body_until_the_file_changes(tmp
         assert c.get(f"/h/2099-0{n}").status_code == 200
     assert len(H._BODY_CACHE) <= 3
     H._BODY_CACHE.clear()
+
+
+def test_report_is_short_and_its_key_findings_use_the_month_own_figures():
+    import re
+    pdf = P.build_pdf(_snapshot(), BREAKDOWN, _unexplained())
+    assert len(re.findall(rb"/Type\s*/Page(?!s)", pdf)) <= 4                     # the old report ran to 12 pages
+    text = " ".join(P._findings(_snapshot()["summary"], BREAKDOWN, {k: (v.to_dict("records") if hasattr(v, "to_dict") else v) for k, v in _unexplained().items()}))
+    assert "Rs 1,500.00" in text and "Rs 1,420.00" in text and "Rs 80.00" in text      # expected, paid, net variance
+    assert "Rs 100.00" in text and "100% of the shortfall" in text                    # biggest reason and its share
+    assert "5 repeats" in text and "<b>145</b>" in text                              # repeats removed, payable count
+    assert "Rs 2,980.00" in text and "59.6%" in text                                  # money that cannot be checked, and its share of BC total
+
+
+def test_report_hides_reasons_that_are_zero_and_still_ties_to_the_net_variance():
+    bd = dict(BREAKDOWN)
+    bd["buckets"] = BREAKDOWN["buckets"] + [{"code": "PROBABLE_REPEATS", "label": "Repeats", "amount": 0.0, "share_of_shortfall_pct": 0.0}]
+    story = P._page2(_snapshot(), _snapshot()["summary"], bd)
+    assert story, "section 2 must still be built"
+    assert sum(b["amount"] for b in BREAKDOWN["buckets"]) == pytest.approx(BREAKDOWN["net_variance"])

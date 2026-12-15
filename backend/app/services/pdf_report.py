@@ -18,7 +18,7 @@ from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import (KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle)
+from reportlab.platypus import (CondPageBreak, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle)
 
 NAVY = colors.HexColor("#1f4e78")
 LIGHT = colors.HexColor("#eaf1f8")
@@ -242,6 +242,13 @@ REASON_TEXT = {
     "BANK_PAID_MORE_OTHER": "The bank paid for more transactions than we count, for reasons not visible in the transaction file.",
 }
 
+CHART_LABEL = {
+    "UNEXPLAINED": "Bank paid fewer (reason unknown)", "AEPS_INCENTIVE": "AEPS incentive on lower count",
+    "RATE_OR_SLAB": "Rate / slab difference", "BANK_PAID_MORE_ACCOUNT_OPENING": "Bank paid more: account opening",
+    "BANK_PAID_MORE_REPEATS": "Bank paid more: repeats", "BANK_PAID_MORE_OTHER": "Bank paid more: other",
+    "PROBABLE_REPEATS": "Repeat transactions",
+}
+
 STATUS_TEXT = {
     "BC_ONLY_ACTIVITY": "Commission line in the BC report with no matching transaction type (incentives, balance-based or monthly items).",
     "SOURCE_COUNT_DIFFERENCE": "Our transaction count and the bank's count for the CSP and product differ.",
@@ -252,321 +259,305 @@ STATUS_TEXT = {
 }
 
 
-def _cover(snap, s, today):
+BUCKET_SHORT = {
+    "UNEXPLAINED": "Bank paid for fewer transactions than we count (reason not in the files)",
+    "AEPS_INCENTIVE": "AEPS Rs 1 incentive follows the lower paid count",
+    "RATE_OR_SLAB": "Same count, amount per transaction differs (slab or rate)",
+    "BANK_PAID_MORE_ACCOUNT_OPENING": "Bank paid more account-opening commission than visible deposits",
+    "BANK_PAID_MORE_REPEATS": "Bank paid commission on some repeat transactions",
+    "BANK_PAID_MORE_OTHER": "Bank paid for more transactions than we count (other)",
+    "PROBABLE_REPEATS": "Repeat transactions",
+}
+
+STATUS_TEXT = {
+    "BC_ONLY_ACTIVITY": "BC commission line with no matching transaction type",
+    "SOURCE_COUNT_DIFFERENCE": "Our count and the bank's count differ",
+    "Shortfall": "Bank paid less than the SBI rate table gives",
+    "Excess": "Bank paid more than the SBI rate table gives",
+    "UNMAPPED": "Transaction type has no SBI rate rule",
+    "CONDITION_FAIL": "A condition of the SBI rule is not met",
+}
+
+
+def _day(v):
+    """2026-09-01 -> 01 Sep 2026 (falls back to the text as stored)."""
+    try:
+        return datetime.strptime(str(v)[:10], "%Y-%m-%d").strftime("%d %b %Y")
+    except (TypeError, ValueError):
+        return str(v) if v else "-"
+
+
+def _vs(var):
+    """Plain words for the sign of a variance (expected minus paid)."""
+    return "paid less than expected" if var > 0 else ("paid more than expected" if var < 0 else "matches expected")
+
+
+def _header(snap, s, today):
     fn = snap.get("source_filenames") or {}
     meta = (snap.get("source_metadata") or {}).get("transactions") or {}
-    out = [Spacer(1, 28 * mm), Paragraph("Revenue Reconciliation Report", TITLE),
-           Paragraph("EKO x SBI Business Correspondent commission", ParagraphStyle("sub", parent=H2, fontSize=13, textColor=GREY)),
-           Spacer(1, 10 * mm),
-           Paragraph(escape(f"Month: {snap.get('period_label') or snap.get('period_key')}"), ParagraphStyle("m", parent=H1, fontSize=20, textColor=colors.black)),
-           Paragraph(escape(f"Transactions from {meta.get('period_start') or '-'} to {meta.get('period_end') or '-'}"), BODY),
-           Spacer(1, 8 * mm)]
-    rows = [["What", "File used"],
-            ["Successful transactions (EKO)", fn.get("transactions") or "-"],
-            ["Bank commission report (BC report)", fn.get("commission") or "-"],
-            ["SBI rate table", fn.get("rate_master") or "-"],
-            ["Reconciliation saved at", str(snap.get("saved_at") or "-")[:19].replace("T", " ") + " UTC"],
-            ["Report created", today]]
-    out.append(table(rows, [60 * mm, CONTENT_W - 60 * mm]))
-    out += [Spacer(1, 10 * mm), Paragraph("What this report tells you", H2),
-            Paragraph("1. How much commission SBI reported for the month and how much of it we could check against our own transaction data.<br/>"
-                      "2. How much commission we expect from the SBI rate table and how far the bank's payment is from it (the variance).<br/>"
-                      "3. Why the variance exists, in plain words, with the amounts.<br/>"
-                      "4. Which data is missing, so that part of the commission cannot be checked yet.<br/>"
-                      "5. Which CSPs and products need attention.", BODY),
-            Spacer(1, 6 * mm),
-            Paragraph("All amounts are in rupees (Rs) as in the stored reconciliation. Counts are numbers of transactions unless stated.", SMALL),
-            PageBreak()]
+    label = snap.get("period_label") or snap.get("period_key") or "-"
+    sub = ParagraphStyle("sub", parent=BODY, fontSize=9.5, textColor=GREY)
+    out = [Paragraph("Revenue Reconciliation Report", TITLE),
+           Paragraph(escape(f"EKO x SBI Business Correspondent commission  |  Month: {label}  |  "
+                            f"Transactions {_day(meta.get('period_start'))} to {_day(meta.get('period_end'))}"), sub),
+           Spacer(1, 2),
+           Paragraph(escape(f"Files: {fn.get('transactions') or '-'}  |  {fn.get('commission') or '-'}  |  {fn.get('rate_master') or '-'}.   "
+                            f"Reconciled {str(snap.get('saved_at') or '-')[:16].replace('T', ' ')} UTC.   Report created {today}."), SMALL),
+           Spacer(1, 6)]
     return out
 
 
-def _summary(s, bd, unx):
+def _findings(s, bd, unx):
+    """The few points a reader must take away, each built from the month's own figures."""
+    us = (unx or {}).get("summary") or {}
+    exp_c = f(s.get("expected_commission_comparable")); act_c = f(s.get("actual_comparable_commission"))
+    var = f(s.get("comparable_variance"))
+    pts = []
+    if exp_c:
+        pts.append(f"<b>Money.</b> On the part of the commission we can recompute, the SBI rate table gives <b>{rs(exp_c)}</b> and the bank paid <b>{rs(act_c)}</b>: "
+                   f"net variance <b>{rs(var)}</b> ({_vs(var)}, {abs(var) / exp_c * 100:.1f}% of expected).")
+    bk = [b for b in ((bd or {}).get("buckets") or []) if f(b.get("amount"))]
+    sf = f((bd or {}).get("shortfall"))
+    if bk and sf:
+        top = max(bk, key=lambda b: f(b["amount"]))
+        if f(top["amount"]) > 0:
+            pts.append(f"<b>Main reason.</b> {escape(BUCKET_SHORT.get(top['code'], top['label']))}: <b>{rs(top['amount'])}</b>, "
+                       f"{f(top['amount']) / sf * 100:.0f}% of the shortfall of {rs(sf)}.")
+    pay = f(us.get("payable"))
+    if pay:
+        un = f(us.get("unexplained"))
+        pts.append(f"<b>Transactions.</b> {num(us.get('transactions'))} successful, {num(us.get('repeats'))} repeats not payable, so commission was due on <b>{num(pay)}</b>. "
+                   f"The bank did not pay for <b>{num(un)}</b> of them ({un / pay * 100:.1f}%), across {num(us.get('unexplained_csps'))} CSPs. "
+                   f"Which exact transactions is known only from SBI's paid-transaction list.")
+    cov = s.get("bc_product_coverage") or {}
+    prods = cov.get("products") or []
+    if prods:
+        tot = sum(f(p.get("bc_commission")) for p in prods) or 1
+        na = f(cov.get("data_not_available_commission"))
+        if na:
+            pts.append(f"<b>Not checkable.</b> {rs(na)} ({na / tot * 100:.1f}%) of the BC commission is for {num(cov.get('data_not_available'))} products "
+                       f"for which no transaction or evidence file is available, so it is reported but not verified.")
+    if s.get("all_source_control_groups"):
+        why = "; ".join(s.get("settlement_block_reasons") or [])
+        pts.append(f"<b>Controls.</b> {pct(s.get('all_source_control_rate'), 2)} of controls matched ({num(s.get('all_source_control_matched_groups'))} of "
+                   f"{num(s.get('all_source_control_groups'))}). Settlement ready: <b>{'Yes' if s.get('settlement_ready') else 'No'}</b>"
+                   + (f" ({escape(why)})." if why else "."))
+    return pts
+
+
+def _page1(s, bd, unx):
     bc_gross = f(s.get("bc_report_total_commission") or s.get("bc_reported_gross_commission"))
     pen = f(s.get("penalty_amount"))
     net = f(s.get("bc_net_payable") or s.get("final_commission"))
-    exp_c = f(s.get("expected_commission_comparable"))
-    act_c = f(s.get("actual_comparable_commission"))
+    exp_c = f(s.get("expected_commission_comparable")); act_c = f(s.get("actual_comparable_commission"))
     var = f(s.get("comparable_variance"))
-    shortfall = f(s.get("shortfall_amount")); excess = f(s.get("excess_amount"))
     us = (unx or {}).get("summary") or {}
-    tx = f(us.get("transactions") or s.get("successful_transactions"))
-    rep = f(us.get("repeats")); pay = f(us.get("payable"))
-    cov = s.get("bc_product_coverage") or {}
-    out = [Paragraph("1. Summary at a glance", H1)]
+    out = [Paragraph("1. Summary", H1)]
     out.append(kpi_grid([
-        ("Total commission in the BC report (gross)", rs(bc_gross), None),
-        ("Penalty deducted by SBI", rs(pen), "warn" if pen else None),
-        ("Net commission payable by SBI", rs(net), "good"),
-        ("Successful transactions (EKO file)", num(tx), None),
-        ("Repeat transactions (not payable)", num(rep), None),
-        ("Transactions commission is due on", num(pay), None),
-        ("Commission we expect (comparable part)", rs(exp_c), None),
-        ("Commission SBI actually paid (same part)", rs(act_c), None),
+        ("BC commission reported by SBI (gross)", rs(bc_gross), None),
+        ("Penalty deducted", rs(pen), "warn" if pen else None),
+        ("Net commission payable", rs(net), "good"),
+        ("Expected (checkable part)", rs(exp_c), None),
+        ("Bank paid (same part)", rs(act_c), None),
         ("Net variance (expected - paid)", rs(var), "bad" if var > 0 else "good"),
     ]))
-    out.append(Spacer(1, 5))
-    verdict_tone = "bad" if var > 0 else "good"
-    out.append(callout(
-        f"<b>In one line.</b> SBI reported <b>{rs(bc_gross)}</b> in total. We could check <b>{rs(act_c)}</b> of it against our own transactions, and the bank paid "
-        f"<b>{rs(var)}</b> less than the SBI rate table gives for those transactions (shortfall {rs(shortfall)}, minus {rs(excess)} where the bank paid more). "
-        f"The bank's own workbook adds up correctly ({escape(str(s.get('bc_workbook_internal_control_status') or '-'))}).", verdict_tone))
     out.append(Spacer(1, 6))
-    sc = s.get("scorecard") or {}
-    rows = [["Measure", "Value", "What it means"],
-            ["Product + CSP groups matched on count", pct(s.get("count_match_rate")), f"{num(s.get('count_matched_groups'))} of {num(s.get('count_control_groups'))} groups have the same transaction count as the bank."],
-            ["All controls matched (with monthly incentives)", pct(s.get("all_source_control_rate")), f"{num(s.get('all_source_control_matched_groups'))} of {num(s.get('all_source_control_groups'))} control groups. Status: {s.get('all_source_control_status') or '-'}."],
-            ["Accuracy of money (scorecard)", pct(sc.get("accuracy_pct")), "100% minus (shortfall + excess) as a share of expected commission, on checkable groups."],
-            ["Coverage of bank money (scorecard)", pct(sc.get("coverage_pct")), "Share of bank money that could be checked against an approved rule."],
-            ["Rate rule coverage of transactions", pct(s.get("rate_rule_coverage")), "Transactions that found exactly one SBI rate rule."],
-            ["Settlement ready", "Yes" if s.get("settlement_ready") else "No", "; ".join(s.get("settlement_block_reasons") or []) or "No blocking reasons."]]
-    out.append(table(rows, [58 * mm, 24 * mm, CONTENT_W - 82 * mm], align_right=(1,)))
-    out.append(PageBreak())
+    out.append(CondPageBreak(45 * mm)); out.append(Paragraph("Key findings", H2))
+    for p in _findings(s, bd, unx):
+        out.append(Paragraph("&bull; " + p, BODY)); out.append(Spacer(1, 2))
+    # transactions bridge
+    if us:
+        out.append(CondPageBreak(45 * mm)); out.append(Paragraph("From transactions done to transactions not paid", H2))
+        rows = [["Step", "Transactions", "Note"],
+                ["Successful transactions (EKO file)", num(us.get("transactions")), ""],
+                ["less Repeats (not payable)", num(us.get("repeats")), "Same CSP, product, customer account and day: first one paid."],
+                ["Commission due on", num(us.get("payable")), ""],
+                ["Bank paid less (count short)", num(us.get("paid_less")), "Per CSP and product."],
+                ["Bank paid nothing", num(us.get("paid_nothing")), "No bank line for that CSP and product."],
+                ["Not received (total)", num(us.get("unexplained")), f"{num(us.get('unexplained_lines'))} CSP-product lines, {num(us.get('unexplained_csps'))} CSPs."]]
+        extra = [("FONTNAME", (0, 3), (-1, 3), "Helvetica-Bold"), ("FONTNAME", (0, 6), (-1, 6), "Helvetica-Bold"),
+                 ("BACKGROUND", (0, 6), (-1, 6), colors.HexColor("#fbe9e7"))]
+        out.append(table(rows, [62 * mm, 26 * mm, CONTENT_W - 88 * mm], align_right=(1,), extra=extra))
+        side = []
+        if f(us.get("bank_paid_more")):
+            side.append(f"Bank counted {num(us.get('bank_paid_more'))} more than payable on other lines (shown apart).")
+        if f(us.get("not_in_bank_sheet")):
+            side.append(f"{num(us.get('not_in_bank_sheet'))} transactions are of types the SBI sheet does not list ({', '.join(us.get('not_in_bank_sheet_types') or [])}); kept apart.")
+        for t in side:
+            out.append(Paragraph("&bull; " + escape(t), SMALL))
+    out += _coverage(s)
     return out
 
 
-def _bc_breakdown(s):
+def _coverage(s):
+    out = []
     cov = s.get("bc_product_coverage") or {}
     prods = cov.get("products") or []
-    out = [Paragraph("2. Total BC commission: how much was checked", H1),
-           Paragraph("The BC report lists every commission SBI paid, by product. For each product we ask: do we hold our own data for it? "
-                     "If yes, it is <b>reconciled</b> (compared count and money). Monthly incentives are checked against their own rule "
-                     "(<b>monthly control</b>). If we hold no data for the product, it is <b>data not available</b> and cannot be checked.", BODY), Spacer(1, 4)]
-    if not prods:
-        out.append(callout("This saved month holds no product-wise BC commission list.", "warn")); return out + [PageBreak()]
-    sums = {"RECONCILED": 0.0, "MONTHLY_CONTROL": 0.0, "DATA_NOT_AVAILABLE": 0.0}
-    cnt = {k: 0 for k in sums}
-    for p in prods:
-        k = p.get("status") if p.get("status") in sums else "RECONCILED"
-        sums[k] += f(p.get("bc_commission")); cnt[k] += 1
-    total = sum(sums.values()) or 1
-    out.append(stacked_bar([("Reconciled with our data", sums["RECONCILED"], GREEN), ("Monthly incentive controls", sums["MONTHLY_CONTROL"], NAVY),
-                            ("Our data not available", sums["DATA_NOT_AVAILABLE"], RED)]))
-    rows = [["Group", "Products", "BC commission", "Share", "Meaning"],
-            ["Reconciled with our transaction data", num(cnt["RECONCILED"]), rs(sums["RECONCILED"]), pct(sums["RECONCILED"] / total * 100), "We hold the transactions, so count and money are compared."],
-            ["Monthly incentives and reimbursements", num(cnt["MONTHLY_CONTROL"]), rs(sums["MONTHLY_CONTROL"]), pct(sums["MONTHLY_CONTROL"] / total * 100), "Checked against their own monthly rule (rural, DFS, women CSP, TAB, m-ATM, penalty and similar)."],
-            ["Transaction data NOT available", num(cnt["DATA_NOT_AVAILABLE"]), rs(sums["DATA_NOT_AVAILABLE"]), pct(sums["DATA_NOT_AVAILABLE"] / total * 100), "We have no transaction or evidence file for these products, so the commission cannot be checked."],
-            ["Total", num(len(prods)), rs(total), "100%", f"BC report gross commission: {rs(s.get('bc_report_total_commission') or s.get('bc_reported_gross_commission'))}."]]
-    out.append(Spacer(1, 4))
-    out.append(table(rows, [52 * mm, 17 * mm, 32 * mm, 15 * mm, CONTENT_W - 116 * mm], align_right=(1, 2, 3),
-                     extra=[("BACKGROUND", (0, 3), (-1, 3), colors.HexColor("#fbe9e7")), ("FONTNAME", (0, 4), (-1, 4), "Helvetica-Bold")]))
-    na = [p for p in prods if p.get("status") == "DATA_NOT_AVAILABLE"]
-    if na:
-        out.append(Paragraph("Products where our data is not available", H2))
-        out.append(Paragraph("These are paid by SBI but nothing in the files we receive lets us recompute them. "
-                             "To reconcile them we need the matching event file or the SBI evidence for each product.", BODY))
-        rows = [["Product", "BC count", "BC commission", "CSPs"]] + [[p["product"], num(p.get("bc_count")), rs(p.get("bc_commission")), num(p.get("csp_count"))] for p in sorted(na, key=lambda p: -f(p.get("bc_commission")))]
-        out.append(Spacer(1, 3)); out.append(table(rows, [CONTENT_W - 100 * mm, 28 * mm, 42 * mm, 30 * mm], align_right=(1, 2, 3)))
-    ev = s.get("monthly_required_evidence") or []
-    if ev:
-        out.append(Paragraph("Monthly components that need extra evidence before an amount can be expected", H2))
-        rows = [["Component", "Evidence needed", "Status"]] + [[e.get("component"), e.get("evidence"), e.get("status")] for e in ev]
-        out.append(table(rows, [48 * mm, CONTENT_W - 82 * mm, 34 * mm]))
-    # full product list
-    out.append(Paragraph("All products in the BC report", H2))
-    order = {"RECONCILED": 0, "MONTHLY_CONTROL": 1, "DATA_NOT_AVAILABLE": 2}
-    lab = {"RECONCILED": "Reconciled", "MONTHLY_CONTROL": "Monthly control", "DATA_NOT_AVAILABLE": "Data not available"}
-    rows = [["Product", "Status", "BC count", "BC commission", "Share"]]
-    for p in sorted(prods, key=lambda p: (order.get(p.get("status"), 0), -f(p.get("bc_commission")))):
-        rows.append([p["product"], lab.get(p.get("status"), p.get("status")), num(p.get("bc_count")), rs(p.get("bc_commission")), pct(f(p.get("bc_commission")) / total * 100, 2)])
-    out.append(table(rows, [CONTENT_W - 112 * mm, 32 * mm, 22 * mm, 36 * mm, 22 * mm], align_right=(2, 3, 4)))
-    out.append(PageBreak())
-    return out
+    if prods:
+        out.append(Paragraph("How much of the BC commission was checked", H2))
+        sums = {"RECONCILED": 0.0, "MONTHLY_CONTROL": 0.0, "DATA_NOT_AVAILABLE": 0.0}
+        cnt = {k: 0 for k in sums}
+        for p in prods:
+            k = p.get("status") if p.get("status") in sums else "RECONCILED"
+            sums[k] += f(p.get("bc_commission")); cnt[k] += 1
+        total = sum(sums.values()) or 1
+        out.append(stacked_bar([("Reconciled with our data", sums["RECONCILED"], GREEN), ("Monthly incentive controls", sums["MONTHLY_CONTROL"], NAVY),
+                                ("Our data not available", sums["DATA_NOT_AVAILABLE"], RED)]))
+        rows = [["Group", "Products", "BC commission", "Share"],
+                ["Reconciled with our transaction data", num(cnt["RECONCILED"]), rs(sums["RECONCILED"]), pct(sums["RECONCILED"] / total * 100)],
+                ["Monthly incentives and reimbursements (own rule)", num(cnt["MONTHLY_CONTROL"]), rs(sums["MONTHLY_CONTROL"]), pct(sums["MONTHLY_CONTROL"] / total * 100)],
+                ["Our data not available (cannot be checked)", num(cnt["DATA_NOT_AVAILABLE"]), rs(sums["DATA_NOT_AVAILABLE"]), pct(sums["DATA_NOT_AVAILABLE"] / total * 100)],
+                ["Total (equals BC gross commission)", num(len(prods)), rs(total), "100%"]]
+        out.append(table(rows, [CONTENT_W - 92 * mm, 20 * mm, 44 * mm, 28 * mm], align_right=(1, 2, 3),
+                         extra=[("BACKGROUND", (0, 3), (-1, 3), colors.HexColor("#fbe9e7")), ("FONTNAME", (0, 4), (-1, 4), "Helvetica-Bold")]))
+    return [KeepTogether(out)] if out else []
 
 
-def _variance(s, bd, unx):
-    out = [Paragraph("3. Variance: how much and why", H1)]
+def _page2(snap, s, bd):
+    out = [CondPageBreak(110 * mm), Paragraph("2. Variance: how much and why", H1)]
     if not bd:
-        out.append(callout("The variance breakdown is not available for this month.", "warn")); return out + [PageBreak()]
+        out.append(callout("The variance breakdown is not available for this month.", "warn")); return out
     net, sf, ex = f(bd.get("net_variance")), f(bd.get("shortfall")), f(bd.get("excess"))
-    out.append(Paragraph(f"Variance means <b>commission we expect from the SBI rate table minus commission the bank paid</b>, on the transactions we can compare. "
-                         f"A positive number is money the bank paid less. This month the net variance is <b>{rs(net)}</b>: the bank paid {rs(sf)} less on some CSP-product groups "
-                         f"and {rs(ex)} more on others.", BODY))
+    out.append(Paragraph(f"Variance = commission the SBI rate table gives minus commission the bank paid, on groups we can compare. Net <b>{rs(net)}</b> = "
+                         f"shortfall <b>{rs(sf)}</b> (bank paid less) minus excess <b>{rs(ex)}</b> (bank paid more).", BODY))
     out.append(Spacer(1, 4))
-    bk = bd.get("buckets") or []
-    out.append(Paragraph("Why the money differs", H2))
-    short = {"PROBABLE_REPEATS": "Repeats (already removed)", "UNEXPLAINED": "Bank paid fewer - reason unknown", "AEPS_INCENTIVE": "AEPS incentive follows count",
-             "RATE_OR_SLAB": "Same count, amount differs", "BANK_PAID_MORE_ACCOUNT_OPENING": "Bank paid more account openings",
-             "BANK_PAID_MORE_REPEATS": "Bank paid some repeats", "BANK_PAID_MORE_OTHER": "Bank paid more - other"}
-    out.append(bar_chart([(short.get(b["code"], b["label"]), b["amount"]) for b in bk], signed=True))
-    out.append(Paragraph("Bars to the right = bank paid less than expected. Green bars to the left = bank paid more than expected.", SMALL))
-    rows = [["Reason", "Amount", "Share of shortfall", "What it means"]]
-    rep_amt = f((bd.get("transactions") or {}).get("repeats_not_payable_amount"))
-    for b in bk:
-        txt = REASON_TEXT.get(b["code"], "")
-        if b["code"] == "PROBABLE_REPEATS" and bd.get("transactions", {}).get("repeat_rule_applied"):
-            txt = (f"Repeats are taken out of our expected commission before comparing (Rs {num(rep_amt)} of commission is not payable on them), "
-                   "so they cause no gap here. " + txt)
-        rows.append([b["label"], rs(b["amount"]), pct(b.get("share_of_shortfall_pct")) if b.get("share_of_shortfall_pct") is not None else "-", txt])
-    rows.append(["Net variance", rs(bd.get("buckets_total", net)), "", "Reasons above add up to the net variance."])
-    out.append(Spacer(1, 4))
-    out.append(table(rows, [46 * mm, 25 * mm, 18 * mm, CONTENT_W - 89 * mm], align_right=(1, 2), extra=[("FONTNAME", (0, len(rows) - 1), (-1, len(rows) - 1), "Helvetica-Bold")]))
+    out.append(callout("SBI reports only a <i>count</i> per CSP and product, not the list of transactions it paid. Unpaid transactions can be counted and valued here, "
+                       "but not named; that needs SBI's paid-transaction list.", "warn"))
+    bk = [b for b in (bd.get("buckets") or []) if abs(f(b.get("amount"))) >= 0.005]
+    if bk:
+        out.append(Spacer(1, 3))
+        out.append(bar_chart([(CHART_LABEL.get(b["code"], b["label"]), b["amount"]) for b in bk], signed=True, label_w=170))
+        out.append(Paragraph("Right = bank paid less than expected. Green, left = bank paid more.", SMALL))
+        rows = [["Reason", "Amount", "Share of shortfall"]]
+        for b in bk:
+            rows.append([BUCKET_SHORT.get(b["code"], b["label"]), rs(b["amount"]), pct(b.get("share_of_shortfall_pct"), 0) if b.get("share_of_shortfall_pct") is not None else "-"])
+        rows.append(["Net variance", rs(bd.get("buckets_total", net)), ""])
+        out.append(Spacer(1, 3))
+        out.append(table(rows, [CONTENT_W - 62 * mm, 34 * mm, 28 * mm], align_right=(1, 2), extra=[("FONTNAME", (0, len(rows) - 1), (-1, len(rows) - 1), "Helvetica-Bold")]))
+    tx = bd.get("transactions") or {}
+    if tx.get("repeat_rule_applied") and f(tx.get("repeats_not_payable")):
+        out.append(Spacer(1, 2))
+        out.append(Paragraph(f"Repeats are taken out of the expected commission before comparing ({num(tx.get('repeats_not_payable'))} repeat transactions, "
+                             f"{rs(tx.get('repeats_not_payable_amount'))} not payable), so they cause no gap. The repeat rule is not yet confirmed by SBI.", SMALL))
     ml = f(bd.get("missing_commission_lines"))
     if ml:
-        out.append(Spacer(1, 3)); out.append(Paragraph(f"Also: {rs(ml)} is claimable for CSP-product lines where the bank has no line at all ('missing commission'). This is shown apart, not inside the variance above.", SMALL))
-
-    # transactions
-    us = (unx or {}).get("summary") or {}
-    out.append(Paragraph("Transactions the bank did not pay for", H2))
-    rows = [["Measure", "Transactions", "Explanation"],
-            ["Successful transactions in the EKO file", num(us.get("transactions")), "All successful transactions of the month."],
-            ["Repeats (not payable)", num(us.get("repeats")), "Same CSP, same product, same customer account, same day: only the first is paid on the day's combined amount. "
-                                                              "A day above the rate table's top limit is still one commission."],
-            ["Commission was due on", num(us.get("payable")), "Transactions done minus repeats."],
-            ["Unexplained (bank paid less)", num(us.get("paid_less")), "Per CSP and product, payable count minus the count the bank paid on."],
-            ["Unexplained (bank paid nothing)", num(us.get("paid_nothing")), "The bank report has no line for that CSP and product at all."],
-            ["Total unexplained", num(us.get("unexplained")), f"Spread over {num(us.get('unexplained_csps'))} CSPs and {num(us.get('unexplained_lines'))} CSP-product lines (see the CSP section)."],
-            ["Not in the SBI sheet", num(us.get("not_in_bank_sheet")), "Products the bank's commission sheet does not list: " + (", ".join(us.get("not_in_bank_sheet_types") or []) or "none") + ". Kept apart, not counted as unexplained."],
-            ["Bank paid more (elsewhere)", num(us.get("bank_paid_more")), "Lines where the bank counted more than we payable-counted."]]
-    out.append(table(rows, [52 * mm, 24 * mm, CONTENT_W - 76 * mm], align_right=(1,), extra=[("FONTNAME", (0, 6), (-1, 6), "Helvetica-Bold")]))
-    out.append(Spacer(1, 4))
-    out.append(callout("<b>Important.</b> SBI's commission report gives only a <i>count</i> per CSP and product, not the list of transactions it paid. "
-                       "So this report can say <b>how many</b> transactions were not paid and <b>how much money</b> that is, but it cannot name "
-                       "<b>which</b> transaction was missed. The exact transactions can be shown only if SBI shares its paid-transaction list.", "warn"))
-
+        out.append(Paragraph(f"Also {rs(ml)} is claimable on CSP-product lines the bank has no line for; shown apart, not in the variance.", SMALL))
+    # by type
     bt = bd.get("by_type") or []
+    out.append(CondPageBreak(45 * mm)); out.append(Paragraph("Variance by transaction type", H2))
     if bt:
-        out.append(Paragraph("Variance by transaction type", H2))
-        rows = [["Transaction type", "Our txns", "Bank paid", "Not paid", "Money gap", "Unexplained Rs"]]
-        for r in sorted(bt, key=lambda r: -abs(f(r.get("gap")))):
-            rows.append([r["transaction_type"], num(r.get("our_txns")), num(r.get("bank_paid")), num(r.get("not_paid")), rs(r.get("gap")), rs(r.get("unexplained_amount"))])
-        out.append(table(rows, [CONTENT_W - 128 * mm, 21 * mm, 21 * mm, 18 * mm, 34 * mm, 34 * mm], align_right=(1, 2, 3, 4, 5)))
-        out.append(Spacer(1, 2)); out.append(Paragraph("Money gap = expected commission minus bank commission for that type. Negative = bank paid more.", SMALL))
-    out.append(PageBreak())
-    return out
-
-
-def _types(snap, s):
-    tts = snap.get("transaction_types") or []
-    out = [Paragraph("4. Commission by transaction type", H1),
-           Paragraph("Expected commission comes from the SBI rate table applied to our successful transactions. Bank commission is what the BC report shows for the same product. "
-                     "Only the transactions that found exactly one confirmed SBI rule are in the expected total.", BODY), Spacer(1, 4)]
-    cmp_ = _comparable(snap)
-    if cmp_ is not None and len(cmp_):
-        g = cmp_.groupby("transaction_type").agg(groups=("csp_id", "count"), exp=("expected_commission", "sum"),
-                                                 act=("actual_comparable_commission", "sum"), var=("variance", "sum")).reset_index()
-        rows = [["Transaction type", "CSP groups compared", "Expected Rs", "Bank paid Rs", "Variance Rs"]]
-        for r in g.sort_values("exp", ascending=False).itertuples():
-            rows.append([r.transaction_type, num(r.groups), rs(r.exp, 0), rs(r.act, 0), rs(r.var, 0)])
-        rows.append(["Total", num(g.groups.sum()), rs(g.exp.sum(), 0), rs(g.act.sum(), 0), rs(g["var"].sum(), 0)])
-        out.append(table(rows, [CONTENT_W - 130 * mm, 28 * mm, 34 * mm, 34 * mm, 34 * mm], align_right=(1, 2, 3, 4),
+        srt = sorted(bt, key=lambda r: -abs(f(r.get("gap"))))
+        top, rest = srt[:10], srt[10:]
+        rows = [["Transaction type", "Our txns", "Bank paid", "Not paid", "Money gap Rs"]]
+        for r in top:
+            rows.append([r["transaction_type"], num(r.get("our_txns")), num(r.get("bank_paid")), num(r.get("not_paid")), rs(r.get("gap"))])
+        if rest:
+            rows.append([f"Other {len(rest)} types", num(sum(f(r.get("our_txns")) for r in rest)), num(sum(f(r.get("bank_paid")) for r in rest)),
+                         num(sum(f(r.get("not_paid")) for r in rest)), rs(sum(f(r.get("gap")) for r in rest))])
+        rows.append(["Total", num(sum(f(r.get("our_txns")) for r in bt)), num(sum(f(r.get("bank_paid")) for r in bt)),
+                     num(sum(f(r.get("not_paid")) for r in bt)), rs(sum(f(r.get("gap")) for r in bt))])
+        out.append(table(rows, [CONTENT_W - 130 * mm, 24 * mm, 24 * mm, 24 * mm, 58 * mm], align_right=(1, 2, 3, 4),
                          extra=[("FONTNAME", (0, len(rows) - 1), (-1, len(rows) - 1), "Helvetica-Bold"), ("BACKGROUND", (0, len(rows) - 1), (-1, len(rows) - 1), LIGHT)]))
-        out.append(Spacer(1, 2))
-        out.append(Paragraph("Only CSP-product groups that have both an expected amount and a bank amount are in this table, so Expected minus Bank paid equals Variance on every row "
-                             "and the total equals the net variance in section 1. Monthly incentives and products without a rate rule are not included here (see section 2).", SMALL))
-    scb = (s.get("source_count_control") or {}).get("type_breakdown") or []
-    if scb:
-        out.append(Paragraph("Transaction counts: ours against the bank's", H2))
-        rows = [["Transaction type", "Our count", "Repeats", "Bank count", "Difference", "CSPs compared", "CSPs differing"]]
-        for r in sorted(scb, key=lambda r: -f(r.get("successful_transactions"))):
-            rows.append([r["transaction_type"], num(r.get("successful_transactions")), num(r.get("repeat_transactions")), num(r.get("bc_report_transactions")),
-                         num(r.get("count_difference")), num(r.get("comparable_groups")), num(r.get("mismatch_groups"))])
-        out.append(table(rows, [CONTENT_W - 130 * mm, 20 * mm, 17 * mm, 20 * mm, 19 * mm, 27 * mm, 27 * mm], align_right=(1, 2, 3, 4, 5, 6)))
-        out.append(Spacer(1, 2)); out.append(Paragraph("Difference = our count minus the bank's count (before repeats are removed).", SMALL))
-    out.append(PageBreak())
+        out.append(Paragraph("Money gap = expected minus bank commission; negative = bank paid more. The total equals the net variance.", SMALL))
+    else:
+        cmp_ = _comparable(snap)
+        if cmp_ is not None and len(cmp_):
+            g = cmp_.groupby("transaction_type").agg(exp=("expected_commission", "sum"), act=("actual_comparable_commission", "sum"), var=("variance", "sum")).reset_index()
+            rows = [["Transaction type", "Expected Rs", "Bank paid Rs", "Variance Rs"]]
+            for r in g.sort_values("exp", ascending=False).head(10).itertuples():
+                rows.append([r.transaction_type, rs(r.exp, 0), rs(r.act, 0), rs(r.var, 0)])
+            out.append(table(rows, [CONTENT_W - 102 * mm, 34 * mm, 34 * mm, 34 * mm], align_right=(1, 2, 3)))
     return out
 
 
-def _csps(snap, unx):
-    out = [Paragraph("5. CSPs that need attention", H1)]
+def _page3(snap, unx):
+    out = [CondPageBreak(110 * mm), Paragraph("3. CSPs and exceptions that need attention", H1)]
     cmp_ = _comparable(snap)
     short, more = [], []
     if cmp_ is not None and len(cmp_):
-        g = cmp_.groupby("csp_id").agg(exp=("expected_commission", "sum"), act=("actual_comparable_commission", "sum"), var=("variance", "sum"),
-                                       cd=("count_variance", "sum")).reset_index()
-        short = list(g[g["var"] > 0].sort_values("var", ascending=False).head(20).itertuples())
-        more = list(g[g["var"] < 0].sort_values("var").head(10).itertuples())
+        g = cmp_.groupby("csp_id").agg(exp=("expected_commission", "sum"), act=("actual_comparable_commission", "sum"), var=("variance", "sum")).reset_index()
+        short = list(g[g["var"] > 0].sort_values("var", ascending=False).head(10).itertuples())
+        more = list(g[g["var"] < 0].sort_values("var").head(5).itertuples())
+
     def money_rows(items):
-        rows = [["CSP ID", "Expected Rs", "Bank paid Rs", "Variance Rs", "Count difference"]]
+        rows = [["CSP ID", "Expected Rs", "Bank paid Rs", "Variance Rs"]]
         for r in items:
-            rows.append([r.csp_id, rs(r.exp, 0), rs(r.act, 0), rs(r.var, 0), num(r.cd)])
-        return table(rows, [34 * mm, 38 * mm, 38 * mm, 36 * mm, CONTENT_W - 146 * mm], align_right=(1, 2, 3, 4))
-    out.append(Paragraph("Largest shortfall (bank paid less than expected)", H2))
-    out.append(money_rows(short))
+            rows.append([r.csp_id, rs(r.exp, 0), rs(r.act, 0), rs(r.var, 0)])
+        return table(rows, [CONTENT_W - 132 * mm, 44 * mm, 44 * mm, 44 * mm], align_right=(1, 2, 3))
+    out.append(CondPageBreak(45 * mm)); out.append(Paragraph("Top 10 CSPs where the bank paid less than expected", H2))
+    out.append(money_rows(short) if short else Paragraph("None.", BODY))
     if more:
-        out.append(Paragraph("Largest excess (bank paid more than expected)", H2))
+        out.append(CondPageBreak(45 * mm)); out.append(Paragraph("Top 5 CSPs where the bank paid more than expected", H2))
         out.append(money_rows(more))
-    out.append(Spacer(1, 2)); out.append(Paragraph("Count difference = our count minus the bank's count for the same groups.", SMALL))
     ucsp = (unx or {}).get("csp") or []
     if ucsp:
-        top = sorted(ucsp, key=lambda r: -f(r.get("unexplained")))[:20]
-        out.append(Paragraph("CSPs with the most unexplained transactions", H2))
-        rows = [["CSP ID", "Repeats", "Bank paid less", "Bank paid nothing", "Total not received", "Not in SBI sheet"]]
+        top = sorted(ucsp, key=lambda r: -f(r.get("unexplained")))[:10]
+        out.append(CondPageBreak(45 * mm)); out.append(Paragraph("Top 10 CSPs by transactions not received", H2))
+        rows = [["CSP ID", "Repeats", "Bank paid less", "Bank paid nothing", "Total not received"]]
         for r in top:
-            rows.append([r["csp_id"], num(r.get("repeats")), num(r.get("paid_less")), num(r.get("paid_nothing")), num(r.get("unexplained")), num(r.get("not_in_bank_sheet"))])
-        out.append(table(rows, [32 * mm, 24 * mm, 30 * mm, 34 * mm, 34 * mm, CONTENT_W - 154 * mm], align_right=(1, 2, 3, 4, 5)))
-        out.append(Spacer(1, 2)); out.append(Paragraph("The complete per-CSP and per-product list is in the Repeat and Unexplained page and its Excel download.", SMALL))
-    out.append(PageBreak())
-    return out
-
-
-def _exceptions(snap, s):
+            rows.append([r["csp_id"], num(r.get("repeats")), num(r.get("paid_less")), num(r.get("paid_nothing")), num(r.get("unexplained"))])
+        out.append(table(rows, [CONTENT_W - 148 * mm, 28 * mm, 30 * mm, 38 * mm, 52 * mm], align_right=(1, 2, 3, 4)))
+        out.append(Paragraph("The complete per-CSP and per-product list is in the Repeat and Unexplained page and its Excel download.", SMALL))
     ex = snap.get("exceptions") or []
-    out = [Paragraph("6. Exceptions found", H1)]
-    from collections import Counter
-    by_status = Counter((e.get("reconciliation_status") or "-") for e in ex)
-    by_sev = Counter((e.get("severity") or "-") for e in ex)
-    out.append(Paragraph(f"The reconciliation raised <b>{num(len(ex))}</b> exceptions: {', '.join(f'{k} {num(v)}' for k, v in by_sev.most_common())}.", BODY))
-    rows = [["Type", "Count", "Meaning"]] + [[k, num(v), STATUS_TEXT.get(k, "")] for k, v in by_status.most_common()]
-    out.append(Spacer(1, 3)); out.append(table(rows, [52 * mm, 16 * mm, CONTENT_W - 68 * mm], align_right=(1,)))
-    hi = sorted([e for e in ex if e.get("variance") is not None and e.get("transaction_type")], key=lambda e: -abs(f(e.get("variance"))))[:15]
-    if hi:
-        out.append(Paragraph("Largest exceptions by money (CSP and product)", H2))
-        rows = [["CSP ID", "Transaction type", "Variance Rs", "Reason"]]
-        for e in hi:
-            rows.append([e.get("csp_id"), e.get("transaction_type") or "-", rs(e.get("variance"), 0), (e.get("mismatch_reason") or "")[:110]])
-        out.append(table(rows, [26 * mm, 46 * mm, 26 * mm, CONTENT_W - 98 * mm], align_right=(2,)))
-    out.append(PageBreak())
+    if ex:
+        from collections import Counter
+        by_status = Counter((e.get("reconciliation_status") or "-") for e in ex)
+        out.append(CondPageBreak(45 * mm)); out.append(Paragraph(f"Exceptions ({num(len(ex))} in total)", H2))
+        rows = [["Type", "Count", "Meaning"]] + [[k, num(v), STATUS_TEXT.get(k, "")] for k, v in by_status.most_common(6)]
+        out.append(table(rows, [46 * mm, 20 * mm, CONTENT_W - 66 * mm], align_right=(1,)))
+        hi = sorted([e for e in ex if e.get("variance") is not None and e.get("transaction_type")], key=lambda e: -abs(f(e.get("variance"))))[:8]
+        if hi:
+            out.append(CondPageBreak(45 * mm)); out.append(Paragraph("Largest exceptions by money", H2))
+            rows = [["CSP ID", "Transaction type", "Variance Rs", "Reason"]]
+            for e in hi:
+                rows.append([e.get("csp_id"), e.get("transaction_type") or "-", rs(e.get("variance"), 0), (e.get("mismatch_reason") or "")[:90]])
+            out.append(table(rows, [24 * mm, 44 * mm, 28 * mm, CONTENT_W - 96 * mm], align_right=(2,)))
     return out
 
 
-def _data_quality(snap, s):
+def _page4(snap, s):
     sm = snap.get("source_metadata") or {}
     sc = s.get("source_controls") or {}
     cond = s.get("condition_audit") or {}
-    out = [Paragraph("7. Data used and its quality", H1), Paragraph("Source files", H2)]
-    rows = [["File", "Name", "Rows", "Period"]]
-    t = sm.get("transactions") or {}; c = sm.get("commission") or {}; r = sm.get("rate_master") or {}
-    rows.append(["Successful transactions", t.get("filename"), num(t.get("rows")), f"{t.get('period_start') or '-'} to {t.get('period_end') or '-'}"])
-    rows.append(["Bank commission (BC) report", c.get("filename"), num(c.get("rows") or sc.get("commission_rows_uploaded")), "-"])
-    rows.append(["SBI rate table", r.get("filename"), num(r.get("rows") or sc.get("rate_master_rows_uploaded")), "-"])
-    out.append(table(rows, [42 * mm, CONTENT_W - 112 * mm, 22 * mm, 48 * mm], align_right=(2,)))
-    out.append(Paragraph("Checks on the transaction file", H2))
-    rows = [["Check", "Result"],
-            ["Rows uploaded", num(sc.get("transaction_rows_uploaded"))],
-            ["Rows left out (not processable)", num(sc.get("transaction_excluded_rows"))],
-            ["Rows without a date", num(sc.get("transaction_missing_date_rows"))],
-            ["Duplicate reference numbers", num(sc.get("transaction_duplicate_reference_rows"))],
-            ["Commission rows with an invalid count (BC report)", num(sc.get("commission_invalid_report_base_rows"))],
-            ["Transactions whose geography (rate zone) is unresolved", num(s.get("geography_unresolved_transactions"))],
-            ["BC workbook internal control", str(s.get("bc_workbook_internal_control_status") or "-")]]
-    out.append(table(rows, [CONTENT_W - 50 * mm, 50 * mm], align_right=(1,)))
-    if cond:
-        out.append(Paragraph("SBI rule conditions on our transactions", H2))
-        rows = [["Result", "Transactions", "Meaning"],
-                ["All conditions met", num(cond.get("ok")), "Counted in the verified expected commission."],
-                ["Conditional", num(cond.get("conditional")), "Needs extra evidence (for example KYC for initial deposits). Kept apart."],
-                ["Condition failed", num(cond.get("condition_fail")), "A condition of the SBI rule is not met."],
-                ["No rate rule found (unmapped)", num(cond.get("unmapped")), "Product not in the SBI rate table. No rate is guessed."],
-                ["Total", num(cond.get("total_transactions")), f"Coverage {pct(cond.get('coverage_pct'), 2)}."]]
-        out.append(table(rows, [52 * mm, 28 * mm, CONTENT_W - 80 * mm], align_right=(1,)))
-    ev = s.get("initial_deposit_conditional_calculation") or {}
-    out.append(Paragraph("What is still missing or unconfirmed", H2))
-    pts = []
-    na = (s.get("bc_product_coverage") or {}).get("data_not_available")
+    out = [CondPageBreak(110 * mm), Paragraph("4. Data gaps and data quality", H1)]
+    prods = (s.get("bc_product_coverage") or {}).get("products") or []
+    na = sorted([p for p in prods if p.get("status") == "DATA_NOT_AVAILABLE"], key=lambda p: -f(p.get("bc_commission")))
     if na:
-        pts.append(f"<b>{num(na)} BC products</b> worth {rs((s.get('bc_product_coverage') or {}).get('data_not_available_commission'))} have no data on our side (section 2).")
-    pts.append("<b>Paid-transaction list from SBI.</b> Without it the unexplained transactions cannot be named one by one.")
-    if (s.get("account_opening_rd_stdr_source_gap")):
-        pts.append("<b>Account opening / RD / STDR events.</b> The BC report pays these but the transaction file has no matching event records.")
-    pts.append("<b>Repeat rule above the top rate-table amount.</b> A customer-day whose combined amount exceeds the rate table's limit is treated as one commission (the bank's August counts fit this best). SBI has not confirmed it.")
-    if (us := (s.get("all_source_control_status_issues") or [])):
-        pts.append("<b>Provisional controls:</b> " + ", ".join(us) + ".")
-    pts.append("<b>Rural, Average Balance and Women-CSP incentives</b> need CSP-level evidence from SBI before an expected amount can be stated.")
+        out.append(CondPageBreak(45 * mm)); out.append(Paragraph("Products paid by SBI that we cannot check (no data on our side)", H2))
+        rows = [["Product", "BC count", "BC commission", "CSPs"]]
+        for p in na[:10]:
+            rows.append([p["product"], num(p.get("bc_count")), rs(p.get("bc_commission")), num(p.get("csp_count"))])
+        if len(na) > 10:
+            rest = na[10:]
+            rows.append([f"Other {len(rest)} products", num(sum(f(p.get("bc_count")) for p in rest)), rs(sum(f(p.get("bc_commission")) for p in rest)), ""])
+        out.append(table(rows, [CONTENT_W - 100 * mm, 28 * mm, 42 * mm, 30 * mm], align_right=(1, 2, 3)))
+    out.append(CondPageBreak(45 * mm)); out.append(Paragraph("What is still open", H2))
+    pts = []
+    pts.append("<b>SBI paid-transaction list.</b> Without it the unpaid transactions cannot be named one by one.")
+    pts.append("<b>Repeat rule.</b> A customer-day above the rate table's top limit is treated as one commission; SBI has not confirmed it.")
+    if s.get("account_opening_rd_stdr_source_gap"):
+        pts.append("<b>Account opening / RD / STDR events.</b> The BC report pays these but the transaction file has no matching events.")
+    if s.get("all_source_control_status_issues"):
+        pts.append("<b>Provisional controls:</b> " + escape(", ".join(s["all_source_control_status_issues"])) + ".")
     for p in pts:
         out.append(Paragraph("&bull; " + p, BODY))
+    out.append(CondPageBreak(45 * mm)); out.append(Paragraph("Source files and checks", H2))
+    t = sm.get("transactions") or {}; c = sm.get("commission") or {}; r = sm.get("rate_master") or {}
+    rows = [["Item", "Value"],
+            ["Transaction file", f"{t.get('filename') or '-'}  ({num(t.get('rows'))} rows)"],
+            ["BC commission file", f"{c.get('filename') or '-'}  ({num(c.get('rows') or sc.get('commission_rows_uploaded'))} rows)"],
+            ["SBI rate table", f"{r.get('filename') or '-'}"],
+            ["Transaction rows left out / without date / duplicate reference",
+             f"{num(sc.get('transaction_excluded_rows'))} / {num(sc.get('transaction_missing_date_rows'))} / {num(sc.get('transaction_duplicate_reference_rows'))}"],
+            ["Transactions with unresolved geography", num(s.get("geography_unresolved_transactions"))],
+            ["BC workbook internal control", str(s.get("bc_workbook_internal_control_status") or "-")]]
+    if cond:
+        rows.append(["Rate rule coverage of transactions", f"{pct(cond.get('coverage_pct'), 2)}  (all conditions met {num(cond.get('ok'))}, "
+                                                           f"conditional {num(cond.get('conditional'))}, failed {num(cond.get('condition_fail'))}, no rule {num(cond.get('unmapped'))})"])
+    out.append(table(rows, [70 * mm, CONTENT_W - 70 * mm]))
     out.append(Spacer(1, 6))
-    out.append(Paragraph("How to read this report: expected commission is calculated only from confirmed SBI rate rules and the transactions in the file; nothing is inferred from what the bank paid. "
-                         "Reasons for variance are derived from patterns in the data and are not published SBI rules.", SMALL))
+    out.append(Paragraph("Expected commission is calculated only from confirmed SBI rate rules and the transactions in the file; nothing is inferred from what the bank paid. "
+                         "Reasons for variance are derived from patterns in the data and are not published SBI rules. All amounts are in rupees.", SMALL))
     return out
 
 
@@ -591,13 +582,10 @@ def build_pdf(snap: dict, breakdown: dict | None = None, unexplained: dict | Non
                             title=f"Revenue Reconciliation Report {label}", author="EKO Revenue Reconciliation", subject="EKO x SBI BC commission")
     today = datetime.now().strftime("%d %b %Y %H:%M")
     story = []
-    story += _cover(snap, s, today)
-    story += _summary(s, breakdown, unexplained)
-    story += _bc_breakdown(s)
-    story += _variance(s, breakdown, unexplained)
-    story += _types(snap, s)
-    story += _csps(snap, unexplained)
-    story += _exceptions(snap, s)
-    story += _data_quality(snap, s)
-    doc.build(story, onFirstPage=lambda c, d: None, onLaterPages=lambda c, d: _footer(c, d, label))
+    story += _header(snap, s, today)
+    story += _page1(s, breakdown, unexplained)
+    story += _page2(snap, s, breakdown)
+    story += _page3(snap, unexplained)
+    story += _page4(snap, s)
+    doc.build(story, onFirstPage=lambda c, d: _footer(c, d, label), onLaterPages=lambda c, d: _footer(c, d, label))
     return buf.getvalue()
