@@ -188,3 +188,46 @@ def test_saved_month_without_the_headline_gets_it_from_its_rows():
     keep = {"summary": {"unexplained_transactions": 7}, "reconciliation_rows": _result().to_dict("records")}
     assert rh._with_unexplained_headline(keep)["summary"]["unexplained_transactions"] == 7     # never overwritten
     assert rh._with_unexplained_headline({"summary": {}}) == {"summary": {}}                  # summary-only months are left alone
+
+
+def test_the_last_few_months_stay_calculated_and_a_new_month_does_not_throw_the_others_away(monkeypatch):
+    """Opening Oct, Sep, Oct again must not recalculate Oct (the report needs the month's whole transaction file)."""
+    from app.api import reconciliation as rr
+    built = []
+    real_build = ur.build
+    monkeypatch.setattr(ur, "build", lambda res, nc=None: built.append(1) or real_build(res, nc))
+    monkeypatch.setattr(ur, "not_compared", lambda res, tx: pd.DataFrame(columns=["csp_id", "transaction_type", "successful"]))
+    def sources(period_key):
+        return _result(), (lambda: (None, None, None)), ("saved", period_key, "v1"), period_key
+    monkeypatch.setattr(rr, "_unexplained_sources", sources)
+    rr._UNX_CACHE.clear()
+    for key in ["2026-10", "2026-09", "2026-10", "2026-09", "2026-08"]:
+        assert rr._unexplained_entry(key)["report"]["summary"]["unexplained"] == 15
+    assert len(built) == 3                                   # one calculation per month
+    assert len(rr._UNX_CACHE) == 3
+    rr._unexplained_entry("2026-07")                         # a fourth month pushes out the least recently used one
+    assert len(rr._UNX_CACHE) == 3 and ("saved", "2026-10", "v1") not in rr._UNX_CACHE
+    rr._UNX_CACHE.clear()
+
+
+def test_a_re_saved_month_is_calculated_again(monkeypatch):
+    from app.api import reconciliation as rr
+    built = []
+    real_build = ur.build
+    monkeypatch.setattr(ur, "build", lambda res, nc=None: built.append(1) or real_build(res, nc))
+    monkeypatch.setattr(ur, "not_compared", lambda res, tx: pd.DataFrame(columns=["csp_id", "transaction_type", "successful"]))
+    version = {"v": "a"}
+    monkeypatch.setattr(rr, "_unexplained_sources", lambda k: (_result(), (lambda: (None, None, None)), ("saved", k, version["v"]), k))
+    rr._UNX_CACHE.clear()
+    rr._unexplained_entry("2026-10"); rr._unexplained_entry("2026-10")
+    version["v"] = "b"                                        # the month was saved again: new archive fingerprint
+    rr._unexplained_entry("2026-10")
+    assert len(built) == 2
+    rr._UNX_CACHE.clear()
+
+
+def test_the_warm_up_after_a_save_does_not_run_inside_tests():
+    from app.api import reconciliation as rr
+    rr._UNX_CACHE.clear()
+    rr._warm_unexplained("2026-10")                           # PYTEST_CURRENT_TEST is set: returns without starting a thread
+    assert rr._UNX_CACHE == {}

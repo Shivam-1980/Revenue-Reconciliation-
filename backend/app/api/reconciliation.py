@@ -398,6 +398,7 @@ def run(request: Request = None):
         logger.exception('Automatic month archive failed')
         month = {'saved': False, 'error': 'Automatic month save failed; see server log.'}
     _warm_trace_cache()
+    if isinstance(month,dict) and month.get('saved'): _warm_unexplained(month.get('period_key'))
     return {'message':'Reconciliation completed','cached_result': cache_hit,'run_id':record['run_id'],'month_saved':month,'total_successful_transactions':source_success_count,
             **population_counts, 'rate_master_configured':RM.exists(),'exception_groups':record['exception_groups'],
             'expected_commission':record['expected_commission'],'actual_commission':record['actual_commission'],'variance':record['variance']}
@@ -717,6 +718,7 @@ def variance_remarks(reason:str|None=None, search:str|None=None, offset:int=0, l
             'note':'Probable reasons derived from patterns in the transaction file. They are not published SBI rules; the paid-transaction reference list from the bank is needed to confirm the unexplained part.'}
 
 _UNX_CACHE={}
+_UNX_CACHE_MAX=3
 
 def _unexplained_sources(period_key):
     """(result, tx, cm, geography, cache key, label) for the current workspace or a saved month."""
@@ -750,10 +752,8 @@ def _unexplained_sources(period_key):
 def _unexplained_entry(period_key, with_repeats=False):
     from app.services import unexplained_report as ur
     res,frames,key,label=_unexplained_sources(period_key)
-    hit=_UNX_CACHE.get('v')
-    if hit and hit[0]==key:
-        entry=hit[1]
-    else:
+    entry=_UNX_CACHE.get(key)
+    if entry is None:
         # The transaction file is read too: types the reconciliation does not compare (e.g. CUSTOMER ENROLL FOR SSS)
         # are still transactions done, shown as not in the SBI sheet.
         tx=frames()[0]
@@ -762,8 +762,23 @@ def _unexplained_entry(period_key, with_repeats=False):
         tx,cm,geo=frames()
         rules=pd.read_csv(RM,low_memory=False) if RM.exists() else None
         entry['repeats']=ur.repeat_list(tx,cm,rules,(lambda s:_with_geography(s,cm,geo)) if cm is not None else None)
-    _UNX_CACHE['v']=(key,entry)
+    # Keep the last few months (current workspace and saved months), so moving between months does not recalculate.
+    _UNX_CACHE.pop(key,None); _UNX_CACHE[key]=entry
+    while len(_UNX_CACHE)>_UNX_CACHE_MAX: _UNX_CACHE.pop(next(iter(_UNX_CACHE)))
     return entry
+
+def _warm_unexplained(period_key):
+    """Calculate the Repeat & Unexplained report of a month that was just saved, in the background, so its first
+    open is instant (it needs the month's transaction file, which takes seconds on a busy server)."""
+    import os, threading
+    if os.environ.get('PYTEST_CURRENT_TEST') or os.environ.get('EKO_WARM_TRACE') == '0' or not period_key:
+        return
+    def work():
+        try:
+            _unexplained_entry(period_key)
+        except Exception:
+            logger.debug('Repeat and Unexplained warm-up skipped', exc_info=True)
+    threading.Thread(target=work, name='unexplained-warmup', daemon=True).start()
 
 @router.get('/unexplained')
 def unexplained(period_key:str|None=Query(None)):
