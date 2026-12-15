@@ -74,3 +74,14 @@ def test_a_product_that_only_appears_in_one_month_is_still_listed():
     bank = pd.DataFrame([("1A850001", "LAKSHYA DEPOSIT MOBILISATION CAMPAIGN INCENTIVE", 0, 5000.0)], columns=["csp_id", "transaction_type", "report_base", "actual_commission"])
     p = _by_name(build_bc_product_coverage(bank, _result()))["LAKSHYA DEPOSIT MOBILISATION CAMPAIGN INCENTIVE"]
     assert p["status"] == DATA_NOT_AVAILABLE and p["bc_commission"] == 5000.0
+
+
+def test_monthly_sheet_products_count_as_reconciled_and_say_which_file_they_rest_on():
+    bank = pd.DataFrame({"transaction_type": ["PMSBY", "RURAL COMMISSION", "AVERAGE BALANCE MAINTENANCE"],
+                         "report_base": [10, None, 5], "actual_commission": [100.0, 600.0, 300.0], "csp_id": ["1A850001"] * 3})
+    cov = build_bc_product_coverage(bank, _result())
+    by = {p["product"]: p for p in cov["products"]}
+    assert by["PMSBY"]["basis"] == "TRANSACTION_FILE" and by["RURAL COMMISSION"]["basis"] == "SBI_MONTHLY_SHEET"
+    assert by["AVERAGE BALANCE MAINTENANCE"]["basis"] is None and by["AVERAGE BALANCE MAINTENANCE"]["status"] == DATA_NOT_AVAILABLE
+    assert cov["reconciled"] == 2 and cov["reconciled_commission"] == 700.0           # transaction file + monthly sheet, not the unavailable one
+    assert cov["reconciled"] == cov["with_data"] + cov["monthly_control"]

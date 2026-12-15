@@ -147,6 +147,10 @@ export function ReconciliationView({matmCommission,passbookCommission,historical
   const ruralActualAmount = ruralCommission?.summary?.total_bank_rural_commission;
   // Products the bank paid on that have no transaction data in the source files: listed, not left out.
   const productCoverage = summary?.bc_product_coverage || {};
+  // Reconciled = reconciled from the transaction file or from SBI's monthly sheet (older saved months only carry the two counts).
+  const coverageProducts = Array.isArray(productCoverage.products) ? productCoverage.products : [];
+  const reconciledProducts = Number(productCoverage.reconciled ?? (Number(productCoverage.with_data||0) + Number(productCoverage.monthly_control||0)));
+  const reconciledCommission = productCoverage.reconciled_commission ?? coverageProducts.filter(p => p.status !== 'DATA_NOT_AVAILABLE').reduce((t,p) => t + Number(p.bc_commission||0), 0);
   const noDataProducts = (Array.isArray(productCoverage.products) ? productCoverage.products : []).filter(p => p.status === 'DATA_NOT_AVAILABLE'
     && (type === 'All Transaction Types' || type === p.product)
     && (!search || p.product.toLowerCase().includes(search.trim().toLowerCase()) || 'data not available'.includes(search.trim().toLowerCase())));
@@ -284,6 +288,7 @@ export function ReconciliationView({matmCommission,passbookCommission,historical
         {sourceOnlyTypes.length>0 && <div><span>Source types with no BC line</span><b className="warn-text">{fmt(sourceOnlyTypes.length)}</b><small>{fmt(sourceOnlyTypes.reduce((t,r)=>t+Number(r.txns||0),0))} source transactions · bank paid nothing</small></div>}
         <div><span>Missing commission</span><b className={missingCommission>0?'warn-text':''}>{fmt(missingCommission)}</b></div>
         {Number(productCoverage.total||0)>0 && <div><span>Products in BC report</span><b>{fmt(productCoverage.total)}</b></div>}
+        {Number(productCoverage.total||0)>0 && <div><span>Products reconciled</span><b>{fmt(reconciledProducts)}</b><small>bank paid {money2(reconciledCommission)}</small></div>}
         {Number(productCoverage.total||0)>0 && <div><span>Data not available</span><b className={Number(productCoverage.data_not_available||0)>0?'warn-text':''}>{fmt(productCoverage.data_not_available||0)}</b><small>bank paid {money2(productCoverage.data_not_available_commission||0)}</small></div>}
       </div>
       <div className="rr-type-table-wrap">
@@ -325,7 +330,7 @@ export function ReconciliationView({matmCommission,passbookCommission,historical
             <td>{!ruralAvailable || ruralExpectedAmount==null?'N/A':money2(ruralExpectedAmount)}</td>
             <td>{!ruralAvailable || ruralActualAmount==null?'N/A':money2(ruralActualAmount)}</td>
             <td>N/A<small>Eligibility/short-pay shown below</small></td>
-            <td><span className={`rr-type-status ${ruralAvailable ? 'neutral' : 'warn'}`}>{ruralAvailable ? 'Separate monthly control' : (ruralCommission?.status || 'Rural source required')}</span></td>
+            <td><span className={`rr-type-status ${ruralAvailable ? 'neutral' : 'warn'}`}>{ruralAvailable ? 'Reconciled with SBI Rural CSP sheet' : (ruralCommission?.status || 'Rural source required')}</span></td>
           </tr>}
           {showWomenInTypeTable && <tr key="women-csp-incentive-control" className="rr-rural-monthly-control">
             <td><b>WOMEN CSP INCENTIVE</b><small>SBI Rule 24 · monthly CSP incentive, not a transaction count</small></td>

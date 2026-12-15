@@ -335,8 +335,8 @@ def _findings(s, bd, unx):
         tot = sum(f(p.get("bc_commission")) for p in prods) or 1
         na = f(cov.get("data_not_available_commission"))
         if na:
-            pts.append(f"<b>Not checkable.</b> {rs(na)} ({na / tot * 100:.1f}%) of the BC commission is for {num(cov.get('data_not_available'))} products "
-                       f"for which no transaction or evidence file is available, so it is reported but not verified.")
+            pts.append(f"<b>Not reconciled.</b> {rs(na)} ({na / tot * 100:.1f}%) of the BC commission is for {num(cov.get('data_not_available'))} products "
+                       f"for which no transaction file or SBI monthly sheet is available, so it is reported but not verified.")
     if s.get("all_source_control_groups"):
         why = "; ".join(s.get("settlement_block_reasons") or [])
         pts.append(f"<b>Controls.</b> {pct(s.get('all_source_control_rate'), 2)} of controls matched ({num(s.get('all_source_control_matched_groups'))} of "
@@ -394,23 +394,22 @@ def _coverage(s):
     cov = s.get("bc_product_coverage") or {}
     prods = cov.get("products") or []
     if prods:
-        out.append(Paragraph("How much of the BC commission was checked", H2))
+        out.append(Paragraph("How much of the BC commission was reconciled", H2))
         sums = {"RECONCILED": 0.0, "MONTHLY_CONTROL": 0.0, "DATA_NOT_AVAILABLE": 0.0}
         cnt = {k: 0 for k in sums}
         for p in prods:
             k = p.get("status") if p.get("status") in sums else "RECONCILED"
             sums[k] += f(p.get("bc_commission")); cnt[k] += 1
         total = sum(sums.values()) or 1
-        checked = sums["RECONCILED"] + sums["MONTHLY_CONTROL"]
-        n_checked = cnt["RECONCILED"] + cnt["MONTHLY_CONTROL"]
-        out.append(stacked_bar([("Checked (transaction data or monthly incentive rule)", checked, GREEN),
-                                ("Not checkable: our data not available", sums["DATA_NOT_AVAILABLE"], RED)]))
+        done = sums["RECONCILED"] + sums["MONTHLY_CONTROL"]
+        n_done = cnt["RECONCILED"] + cnt["MONTHLY_CONTROL"]
+        out.append(stacked_bar([("Reconciled", done, GREEN), ("Not reconciled: our data not available", sums["DATA_NOT_AVAILABLE"], RED)]))
         sh = lambda v: pct(v / total * 100)
         rows = [["Group", "Products", "BC commission", "Share"],
-                ["Checked", num(n_checked), rs(checked), sh(checked)],
-                ["   of which: reconciled with our transaction data", num(cnt["RECONCILED"]), rs(sums["RECONCILED"]), sh(sums["RECONCILED"])],
-                ["   of which: monthly incentives and reimbursements (own rule)", num(cnt["MONTHLY_CONTROL"]), rs(sums["MONTHLY_CONTROL"]), sh(sums["MONTHLY_CONTROL"])],
-                ["Not checkable: our data not available", num(cnt["DATA_NOT_AVAILABLE"]), rs(sums["DATA_NOT_AVAILABLE"]), sh(sums["DATA_NOT_AVAILABLE"])],
+                ["Reconciled", num(n_done), rs(done), sh(done)],
+                ["   from the transaction file", num(cnt["RECONCILED"]), rs(sums["RECONCILED"]), sh(sums["RECONCILED"])],
+                ["   from SBI's monthly sheets (incentives, reimbursements, penalty)", num(cnt["MONTHLY_CONTROL"]), rs(sums["MONTHLY_CONTROL"]), sh(sums["MONTHLY_CONTROL"])],
+                ["Not reconciled: our data not available", num(cnt["DATA_NOT_AVAILABLE"]), rs(sums["DATA_NOT_AVAILABLE"]), sh(sums["DATA_NOT_AVAILABLE"])],
                 ["Total (equals BC gross commission)", num(len(prods)), rs(total), "100%"]]
         out.append(table(rows, [CONTENT_W - 92 * mm, 20 * mm, 44 * mm, 28 * mm], align_right=(1, 2, 3),
                          extra=[("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"), ("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#e8f6ee")),

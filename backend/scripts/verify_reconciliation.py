@@ -197,6 +197,6 @@ check("8e every product in the bank report is listed on the dashboard", {p["prod
 check("8f bank commission is conserved across the product list", abs(sum(p["bc_commission"] or 0 for p in cov["products"]) - bc.amt.sum()) < 0.5,
       f"{sum(p['bc_commission'] or 0 for p in cov['products']):.2f} vs {bc.amt.sum():.2f}")
 check("8g every product has exactly one status", cov["total"] == cov["with_data"] + cov["monthly_control"] + cov["data_not_available"], f"{cov['with_data']}+{cov['monthly_control']}+{cov['data_not_available']}")
-print(f"   {cov['total']} products: {cov['with_data']} reconciled, {cov['monthly_control']} monthly controls, {cov['data_not_available']} data not available")
+print(f"   {cov['total']} products: {cov['reconciled']} reconciled ({cov['with_data']} from the transaction file, {cov['monthly_control']} from SBI monthly sheets), {cov['data_not_available']} data not available")
 
 print("RESULT:", "ALL PASS" if all(res) else f"{res.count(False)} FAILED of {len(res)}")

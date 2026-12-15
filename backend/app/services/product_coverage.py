@@ -1,10 +1,14 @@
 """Every product the bank paid on this month, and whether we hold transaction data to reconcile it.
 
 The BC (bank) report lists the products the bank paid on (48 in Oct 2026, 47 in Sep, 49 in Aug). Not all of them have a
-matching line in the Success Transaction file: some are monthly incentives with their own source file and control row,
-some have transaction data and are reconciled, and the rest (for example Average Balance Maintenance, Aadhaar Seed,
-Cheque Book Request) have no source data at all. Those last ones are listed as "Data not available" with what the bank
-paid, instead of being left out of the dashboard.
+matching line in the Success Transaction file: some are monthly incentives that SBI itself supplies as a monthly sheet
+under its own rule (rural, DFS, women CSP, TAB, m-ATM, passbook printer, loan lead, penalty), some have transaction data,
+and the rest (for example Average Balance Maintenance, Aadhaar Seed, Cheque Book Request) have no source data at all.
+The first two groups are both RECONCILED; the "basis" field says which file the reconciliation rests on. Those last ones
+are listed as "Data not available" with what the bank paid, instead of being left out of the dashboard.
+
+The status MONTHLY_CONTROL is kept as the stored value (saved months and the dashboard already hold it) and always counts
+as reconciled; it is only a marker for "reconciled from SBI's monthly sheet".
 """
 from __future__ import annotations
 
@@ -14,7 +18,7 @@ RECONCILED = "RECONCILED"
 MONTHLY_CONTROL = "MONTHLY_CONTROL"
 DATA_NOT_AVAILABLE = "DATA_NOT_AVAILABLE"
 
-# Products that have their own control row (and their own uploaded source file) in the type table.
+# Products reconciled from the monthly sheet SBI supplies for them (their own control row and uploaded source file).
 MONTHLY_CONTROL_TYPES = {
     "RURAL COMMISSION",
     "DFS PRIORITIES INCENTIVE",
@@ -62,7 +66,7 @@ def build_bc_product_coverage(commission: pd.DataFrame, result: pd.DataFrame, co
     report has no penalised CSP). They are listed as "Data not available" instead of disappearing.
     """
     if commission is None or commission.empty or "transaction_type" not in commission.columns:
-        return {"products": [], "total": 0, "with_data": 0, "monthly_control": 0, "data_not_available": 0}
+        return {"products": [], "total": 0, "reconciled": 0, "reconciled_commission": 0.0, "with_data": 0, "monthly_control": 0, "data_not_available": 0}
     cm = commission.copy()
     cm["_type"] = _clean(cm["transaction_type"])
     cm = cm[cm["_type"].notna() & cm["_type"].ne("")]
@@ -90,6 +94,7 @@ def build_bc_product_coverage(commission: pd.DataFrame, result: pd.DataFrame, co
         products.append({
             "product": name,
             "status": status,
+            "basis": {RECONCILED: "TRANSACTION_FILE", MONTHLY_CONTROL: "SBI_MONTHLY_SHEET"}.get(status),
             "remark": REMARK_NOT_AVAILABLE if status == DATA_NOT_AVAILABLE else "",
             "bc_count": None if pd.isna(row["bc_count"]) else round(float(row["bc_count"]), 2),
             "bc_commission": None if pd.isna(row["bc_commission"]) else round(float(row["bc_commission"]), 2),
@@ -98,9 +103,12 @@ def build_bc_product_coverage(commission: pd.DataFrame, result: pd.DataFrame, co
     order = {DATA_NOT_AVAILABLE: 2, MONTHLY_CONTROL: 1, RECONCILED: 0}
     products.sort(key=lambda p: (order[p["status"]], -(p["bc_commission"] or 0.0)))
     count = lambda s: sum(1 for p in products if p["status"] == s)
+    reconciled = [p for p in products if p["status"] != DATA_NOT_AVAILABLE]
     return {
         "products": products,
         "total": len(products),
+        "reconciled": len(reconciled),
+        "reconciled_commission": round(sum((p["bc_commission"] or 0.0) for p in reconciled), 2),
         "with_data": count(RECONCILED),
         "monthly_control": count(MONTHLY_CONTROL),
         "data_not_available": count(DATA_NOT_AVAILABLE),
