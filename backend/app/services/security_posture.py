@@ -80,6 +80,9 @@ def backup_is_off_disk(backup_dir, data_dir=None):
 def _bitlocker():
     """BitLocker status of the drive that holds the data. Reading it needs administrator rights, so 'unknown' is common."""
     title = "Disk encryption (BitLocker)"
+    if hosted():
+        return _check("disk_encryption", title, "unknown", "The data sits on the server's disk, which this app (running in a container) cannot inspect. Windows BitLocker does not apply here.",
+                      "Server administrator: confirm the server's data disk is encrypted (for example LUKS) or that the hosting policy covers it.")
     if os.name != "nt":
         return _check("disk_encryption", title, "unknown", "Not Windows: check your operating system's disk encryption.")
     drive = (DATA.resolve().drive or "C:").rstrip("\\")
@@ -122,9 +125,16 @@ def posture() -> dict:
                          else "Plain HTTP on this PC: acceptable only while nobody else can reach the port.",
                          None if https else "Set EKO_HTTPS=true in backend/.env, restart with start.bat, then run trust_local_cert.bat once."))
     exported = KEY_EXPORT_MARKER.exists()
-    checks.append(_check("key_copy", "Encryption key kept elsewhere", "ok" if exported else "action",
-                         "A copy of the key was exported." if exported else "Saved months and backups cannot be opened if local_secrets.json is lost.",
-                         None if exported else "python backup_database.py export-key --out <USB drive or private folder>\\eko_keys.txt"))
+    if on_server:
+        # On the server the key is not in a file next to the data: it is injected from the server's environment (EKO_ENCRYPTION_KEY).
+        # Whether the administrator keeps a copy elsewhere cannot be read from the API, so this is never reported as ok.
+        checks.append(_check("key_copy", "Encryption key kept elsewhere", "unknown",
+                             "On the server the encryption key comes from the server's environment settings, not from a file next to the data. Whether a copy is kept elsewhere cannot be read from here.",
+                             "Server administrator: keep a copy of EKO_ENCRYPTION_KEY in the company password vault, separate from the /backups volume."))
+    else:
+        checks.append(_check("key_copy", "Encryption key kept elsewhere", "ok" if exported else "action",
+                             "A copy of the key was exported." if exported else "Saved months and backups cannot be opened if local_secrets.json is lost.",
+                             None if exported else "python backup_database.py export-key --out <USB drive or private folder>\\eko_keys.txt"))
     custom = os.getenv("EKO_BACKUP_DIR", "").strip()
     off_disk, why = backup_is_off_disk(custom)
     if on_server:

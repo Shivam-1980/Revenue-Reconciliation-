@@ -123,9 +123,11 @@ def test_server_checklist_does_not_show_windows_pc_advice(monkeypatch, tmp_path)
     monkeypatch.setenv("APP_ENV", "hosted"); monkeypatch.delenv("EKO_HTTPS", raising=False); monkeypatch.setenv("EKO_BACKUP_DIR", "/backups")
     r = {c["id"]: c for c in sp.posture()["checks"]}
     assert r["https"]["status"] == "ok" and r["data_folder"]["status"] == "ok"
+    assert r["key_copy"]["status"] == "unknown" and "local_secrets" not in r["key_copy"]["detail"]
     assert r["backup_location"]["status"] == "unknown"                      # off-server copy cannot be read from the API: never claimed as ok
     text = " ".join(str(c["detail"]) + " " + str(c["fix"]) for c in r.values())
-    for pc_only in ("start.bat", "trust_local_cert", "owner_security_steps", "drive letter", "Windows user"):
+    assert r["disk_encryption"]["status"] == "unknown" and "BitLocker does not apply" in r["disk_encryption"]["detail"]
+    for pc_only in ("export-key", "start.bat", "trust_local_cert", "owner_security_steps", "drive letter", "Windows user"):
         assert pc_only not in text, pc_only
 
 
