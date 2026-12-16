@@ -114,3 +114,24 @@ def test_security_checklist_has_no_email_code_or_smtp_items(env):
     ids = {c["id"] for c in security_posture.posture()["checks"]}
     assert {"database", "https"} <= ids
     assert "two_step" not in ids and "smtp" not in ids
+
+
+def test_server_checklist_does_not_show_windows_pc_advice(monkeypatch, tmp_path):
+    """On the hosted Linux server the PC-only items (certificate script, drive letters, Windows folder permissions) must not appear."""
+    from app.services import security_posture as sp
+    monkeypatch.setattr(sp, "DATA", tmp_path); monkeypatch.setattr(sp, "KEY_EXPORT_MARKER", tmp_path / "key_exported.txt")
+    monkeypatch.setenv("APP_ENV", "hosted"); monkeypatch.delenv("EKO_HTTPS", raising=False); monkeypatch.setenv("EKO_BACKUP_DIR", "/backups")
+    r = {c["id"]: c for c in sp.posture()["checks"]}
+    assert r["https"]["status"] == "ok" and r["data_folder"]["status"] == "ok"
+    assert r["backup_location"]["status"] == "unknown"                      # off-server copy cannot be read from the API: never claimed as ok
+    text = " ".join(str(c["detail"]) + " " + str(c["fix"]) for c in r.values())
+    for pc_only in ("start.bat", "trust_local_cert", "owner_security_steps", "drive letter", "Windows user"):
+        assert pc_only not in text, pc_only
+
+
+def test_laptop_checklist_still_asks_for_https_and_backup_copy(monkeypatch, tmp_path):
+    from app.services import security_posture as sp
+    monkeypatch.setattr(sp, "DATA", tmp_path); monkeypatch.setattr(sp, "KEY_EXPORT_MARKER", tmp_path / "key_exported.txt")
+    monkeypatch.setenv("APP_ENV", "local"); monkeypatch.setenv("EKO_HTTPS", "false"); monkeypatch.delenv("EKO_BACKUP_DIR", raising=False)
+    r = {c["id"]: c for c in sp.posture()["checks"]}
+    assert r["https"]["status"] == "action" and r["backup_location"]["status"] == "action"
