@@ -39,7 +39,7 @@ read_only = false
 env = { CORS_ORIGINS = "https://indev.eko.in", SESSION_COOKIE_NAME = "recon_session", SESSION_COOKIE_PATH = "/revenue-recon/", OIDC_STATE_COOKIE_NAME = "recon_oidc_state" }
 secrets = ["DATABASE_URL", "PLATFORM_SESSION_SECRET", "PLATFORM_TOKEN_SECRET", "EKO_ENCRYPTION_KEY"]
 volumes = [{ name = "appdata", path = "/app/backend/app/data" }, { name = "state", path = "/app/backend/data" }, { name = "backups", path = "/backups" }]
-resources = { memory = "1536m", cpus = 2.0, pids = 512 }
+resources = { memory = "3072m", cpus = 2.0, pids = 512 }   # a 300k-row transaction workbook peaks near 0.9 GB to parse, about double that while saving
 health = { cmd = ["curl", "-fsS", "http://127.0.0.1:8000/ready"], interval = 30, timeout = 5, retries = 3, start_period = 90 }
 
 [[service]]
