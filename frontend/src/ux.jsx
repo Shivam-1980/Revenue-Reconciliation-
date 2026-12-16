@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { CornerDownLeft, Menu, Minus, Monitor, Moon, Plus, Search, Sun } from "lucide-react";
+import { CornerDownLeft, Download, Menu, Minus, Monitor, Moon, Plus, Search, Sun } from "lucide-react";
+import { downloadFile } from "./lib/api.js";
 
 const SCALES = [1, 1.1, 1.2, 1.3, 1.45];
 const DEFAULT_SCALE = 1.2;
@@ -141,6 +142,34 @@ export function UploadSteps({ sources, files, ready, onRun, running }) {
 }
 
 /** Security checklist (admins only): what is protected and the few steps only the owner can do. */
+// Lets an administrator save the newest encrypted backup somewhere away from the server (the file opens only with the encryption key).
+function BackupDownload({ apiBase }) {
+  const [latest, setLatest] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        const r = await fetch(`${apiBase}/api/database/backups`, { cache: "no-store" });
+        const d = await r.json().catch(() => ({}));
+        if (live && r.ok && Array.isArray(d.items) && d.items.length) setLatest(d.items[0]);
+      } catch { /* the checklist itself still shows */ }
+    })();
+    return () => { live = false; };
+  }, [apiBase]);
+  if (!latest) return null;
+  const mb = (latest.size_bytes / 1048576).toFixed(1);
+  const save = async () => {
+    setBusy(true); setNote("");
+    try { const r = await downloadFile(`${apiBase}/api/database/backups/${encodeURIComponent(latest.file)}/download`, latest.file); setNote(`Saved ${r.name}. Move it to a drive away from the server.`); }
+    catch (e) { setNote(e.message || "The download failed."); }
+    finally { setBusy(false); }
+  };
+  return <div className="ux-sec-note"><button type="button" className="btn" onClick={save} disabled={busy}><Download size={14} aria-hidden="true" /> {busy ? "Preparing…" : `Download latest backup (${mb} MB)`}</button>
+    <small> {latest.file} · encrypted; needs the encryption key to open. {note}</small></div>;
+}
+
 export function SecurityChecklist({ apiBase }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
@@ -166,5 +195,6 @@ export function SecurityChecklist({ apiBase }) {
       <span className="ux-sec-mark" aria-hidden="true">{mark[c.status]}</span>
       <div><strong>{c.title}</strong><small>{c.detail}</small>{c.fix && <code>{c.fix}</code>}</div>
     </li>)}</ul>
+    <BackupDownload apiBase={apiBase} />
   </section>;
 }

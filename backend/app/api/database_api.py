@@ -1,12 +1,14 @@
 """Database status and manual sync (V62.6.207). Mounted at /api/database; requires sign-in."""
 import logging
+import re
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 
 from app import database
 from app.db_schema import db_sync_log, recon_history_snapshots, recon_result_rows, recon_runs, src_uploads
-from app.platform_security import current_user
+from app.platform_security import current_user, record_audit
 from app.services import backup, db_sync
 
 router = APIRouter()
@@ -40,6 +42,22 @@ def list_backups(request: Request):
     if actor.get("role") not in {"super_admin", "org_admin"}:
         raise HTTPException(status_code=403, detail="Only administrators can see backups.")
     return {**backup.status(), "items": backup.list_backups()}
+
+
+@router.get("/backups/{name}/download")
+def download_backup(name: str, request: Request):
+    """Administrators can save an encrypted backup elsewhere (a second copy away from the server). The file is encrypted: it opens
+    only with the encryption key, which is never part of this download. Every download is written to the audit log."""
+    actor = current_user(request)
+    if actor.get("role") not in {"super_admin", "org_admin"}:
+        raise HTTPException(status_code=403, detail="Only administrators can download backups.")
+    if not re.fullmatch(r"eko_backup_\d{8}_\d{6}(_\d{2})?\.ekobak", name or ""):
+        raise HTTPException(status_code=400, detail="Not a valid backup file name.")
+    if name not in {b["file"] for b in backup.list_backups()}:
+        raise HTTPException(status_code=404, detail="That backup does not exist.")
+    path = backup.backup_dir() / name
+    record_audit(actor, "backup.downloaded", {"file": name, "size_bytes": path.stat().st_size})
+    return FileResponse(path, filename=name, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
 
 @router.get("/security-posture")

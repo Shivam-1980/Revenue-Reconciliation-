@@ -137,3 +137,26 @@ def test_laptop_checklist_still_asks_for_https_and_backup_copy(monkeypatch, tmp_
     monkeypatch.setenv("APP_ENV", "local"); monkeypatch.setenv("EKO_HTTPS", "false"); monkeypatch.delenv("EKO_BACKUP_DIR", raising=False)
     r = {c["id"]: c for c in sp.posture()["checks"]}
     assert r["https"]["status"] == "action" and r["backup_location"]["status"] == "action"
+
+
+def test_backup_download_is_admin_only_audited_and_name_checked(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    from app.api import database_api
+    from app.services import backup
+    (tmp_path / "eko_backup_20261215_093935.ekobak").write_bytes(b"ENC")
+    monkeypatch.setattr(backup, "backup_dir", lambda: tmp_path)
+    audits = []
+    monkeypatch.setattr(database_api, "record_audit", lambda actor, event, data=None: audits.append((event, data)))
+    who = {"role": "super_admin"}
+    monkeypatch.setattr(database_api, "current_user", lambda request: who)
+    good = "eko_backup_20261215_093935.ekobak"
+    r = database_api.download_backup(good, None)
+    assert str(r.path).endswith(good) and audits and audits[0][0] == "backup.downloaded"
+    for bad, code in (("..%2Fsecret", 400), ("../x.ekobak", 400), ("eko_backup_20260101_000000.ekobak", 404)):
+        with pytest.raises(HTTPException) as e:
+            database_api.download_backup(bad, None)
+        assert e.value.status_code == code, bad
+    who["role"] = "viewer"
+    with pytest.raises(HTTPException) as e:
+        database_api.download_backup(good, None)
+    assert e.value.status_code == 403
