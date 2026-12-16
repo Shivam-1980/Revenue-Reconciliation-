@@ -39,7 +39,7 @@ read_only = false
 env = { CORS_ORIGINS = "https://indev.eko.in", SESSION_COOKIE_NAME = "recon_session", SESSION_COOKIE_PATH = "/revenue-recon/", OIDC_STATE_COOKIE_NAME = "recon_oidc_state" }
 secrets = ["DATABASE_URL", "PLATFORM_SESSION_SECRET", "PLATFORM_TOKEN_SECRET", "EKO_ENCRYPTION_KEY"]
 volumes = [{ name = "appdata", path = "/app/backend/app/data" }, { name = "state", path = "/app/backend/data" }, { name = "backups", path = "/backups" }]
-resources = { memory = "3072m", cpus = 2.0, pids = 512 }   # a 300k-row transaction workbook peaks near 0.9 GB to parse, about double that while saving
+resources = { memory = "2048m", cpus = 2.0, pids = 512 }   # a 300k-row transaction workbook peaks near 0.9 GB to parse; the project total must stay within 4096m
 health = { cmd = ["curl", "-fsS", "http://127.0.0.1:8000/ready"], interval = 30, timeout = 5, retries = 3, start_period = 90 }
 
 [[service]]
@@ -51,7 +51,7 @@ read_only = false
 env = { CORS_ORIGINS = "https://indev.eko.in" }
 secrets = ["DATABASE_URL", "PLATFORM_SESSION_SECRET", "PLATFORM_TOKEN_SECRET", "EKO_ENCRYPTION_KEY"]
 volumes = [{ name = "appdata", path = "/app/backend/app/data" }, { name = "state", path = "/app/backend/data" }, { name = "backups", path = "/backups" }]
-resources = { memory = "896m", cpus = 2.0, pids = 512 }
+resources = { memory = "512m", cpus = 2.0, pids = 512 }
 health = { cmd = ["sh", "-c", "kill -0 1"], interval = 30, timeout = 5, retries = 3, start_period = 30 }
 
 [[service]]
@@ -63,5 +63,5 @@ read_only = false
 env = { CORS_ORIGINS = "https://indev.eko.in", BACKUP_INTERVAL_SECONDS = "86400" }
 secrets = ["DATABASE_URL", "PLATFORM_SESSION_SECRET", "PLATFORM_TOKEN_SECRET", "EKO_ENCRYPTION_KEY"]
 volumes = [{ name = "appdata", path = "/app/backend/app/data" }, { name = "state", path = "/app/backend/data" }, { name = "backups", path = "/backups" }]
-resources = { memory = "768m", cpus = 1.0, pids = 128 }   # a backup of ~1 million rows peaks at ~410 MB
+resources = { memory = "640m", cpus = 1.0, pids = 128 }   # a backup of ~1 million rows peaks at ~410 MB
 health = { cmd = ["sh", "-c", "kill -0 1"], interval = 60, timeout = 5, retries = 3, start_period = 30 }
