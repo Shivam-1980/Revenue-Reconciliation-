@@ -11,7 +11,7 @@
 ![React](https://img.shields.io/badge/React-Frontend-61DAFB?logo=react&logoColor=black)
 ![Vite](https://img.shields.io/badge/Vite-Build-646CFF?logo=vite&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Database-4169E1?logo=postgresql&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-448%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-715%20backend%20%2B%2032%20frontend-brightgreen)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2011-0078D6?logo=windows&logoColor=white)
 ![Calculation](https://img.shields.io/badge/Calculation-Rule--based%20(no%20AI)-orange)
 
@@ -28,7 +28,7 @@
 | 👥 **Agents checked** | about 500 CSPs every month |
 | 🧾 **Transaction types** | 25+ (withdrawal, deposit, money transfer, insurance, passbook and more) |
 | ⚡ **Typical run time** | about 15 seconds per month |
-| ✅ **Automatic checks** | 448 tests |
+| ✅ **Automatic checks** | 715 backend + 32 frontend tests |
 | 🎯 **Accuracy method** | every month recalculated independently and matched to the paisa |
 | 🗂 **History** | every reconciled month saved and re-openable |
 
@@ -332,6 +332,8 @@ A helper made of **fixed tools** that tells the reviewer **where to look first**
 | Explain the likely cause of each problem | Give opinions |
 | | Change any amount |
 
+**Optional AI helper (off by default).** When the server owner sets `AI_ASSISTANT_ENABLED=1` and an `ANTHROPIC_API_KEY`, the harness page can explain one difference in plain words, draft a note to the bank (a person edits and sends it) and suggest which agent an unreadable ID cell belongs to. It never calculates: every number in an answer must exist in the engine result, agent IDs are replaced by tokens before sending, every call is audited, and it has no write access. While it is off nothing is sent anywhere.
+
 ---
 
 ## 🔒 Security
@@ -350,7 +352,7 @@ A helper made of **fixed tools** that tells the reviewer **where to look first**
 python -m pytest -q
 ```
 
-**448 automatic checks** cover rules, calculations, uploads, security and the AI Harness.
+**715 backend and 32 frontend automatic checks** cover rules, calculations, uploads, security and the AI Harness.
 
 ---
 

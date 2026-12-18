@@ -3,7 +3,7 @@
 #   eko-deploy secret set revenue-recon NAME                      (once per secret, see the list below)
 #   eko-deploy deploy revenue-recon                               (every new version; old release serves until the new one is healthy)
 # Other servers use docker-compose.yml + deploy/install.sh instead; this file is ignored there.
-# Memory: 128 + 640 + 1536 + 896 + 768 = 3968 MB (the platform allows 4096 MB per user).
+# Memory: 128 + 640 + 2048 + 512 + 640 = 3968 MB (the platform allows 4096 MB per user).
 schema = 1
 
 [web]
