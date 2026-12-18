@@ -7,6 +7,11 @@ export const API_BASE = RAW_API_BASE === "same-origin" ? "" : (RAW_API_BASE || `
 
 export const friendlyApiError = (error, action = "request") => {
   const message = String(error?.message || error || "");
+  // A gateway error page (HTML, e.g. 502 while the API restarts) read as JSON throws "Unexpected token '<' ... is not valid JSON".
+  // That text means nothing to a user: say what happened and what to do.
+  if (/unexpected token\s*'?<|is not valid json|unexpected end of json|json\.parse/i.test(message)) {
+    return `The server did not give a proper answer while trying to ${action}. It was probably restarting or busy. Wait about a minute, open Data Upload to see which files are still loaded (use Restore month files if any are missing), then try again. If it keeps happening, tell your administrator.`;
+  }
   // Only the browser's own network-error texts mean "cannot connect". They START the message ("Failed to fetch", "NetworkError when
   // attempting to fetch resource", Safari "Load failed"). A server reply such as "APY upload failed: duplicate CSP IDs" also contains
   // "load failed" inside "upload failed" and must be shown as it is, not as a connection problem.

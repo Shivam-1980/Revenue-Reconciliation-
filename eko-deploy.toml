@@ -36,7 +36,7 @@ command = ["api"]
 port = 8000
 user = "10001"
 read_only = false
-env = { CORS_ORIGINS = "https://indev.eko.in", SESSION_COOKIE_NAME = "recon_session", SESSION_COOKIE_PATH = "/revenue-recon/", OIDC_STATE_COOKIE_NAME = "recon_oidc_state" }
+env = { CORS_ORIGINS = "https://indev.eko.in", EKO_XLSX_WORKERS = "2", SESSION_COOKIE_NAME = "recon_session", SESSION_COOKIE_PATH = "/revenue-recon/", OIDC_STATE_COOKIE_NAME = "recon_oidc_state" }
 secrets = ["DATABASE_URL", "PLATFORM_SESSION_SECRET", "PLATFORM_TOKEN_SECRET", "EKO_ENCRYPTION_KEY"]
 volumes = [{ name = "appdata", path = "/app/backend/app/data" }, { name = "state", path = "/app/backend/data" }, { name = "backups", path = "/backups" }]
 resources = { memory = "2048m", cpus = 2.0, pids = 512 }   # a 300k-row transaction workbook peaks near 0.9 GB to parse; the project total must stay within 4096m
