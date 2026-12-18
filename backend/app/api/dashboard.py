@@ -539,7 +539,9 @@ def _summary_uncached():
         from app.api.upload import dfs_incentive_reconciliation
         dfs_control = dfs_incentive_reconciliation()
         if dfs_control.get('available') and dfs_control.get('status') == 'READY':
-            dfs_rows = dfs_control.get('rows') or []
+            # A CSP with no slab has nothing to reconcile (nothing due, nothing paid). It is not a control, so it must not lower the rate;
+            # otherwise a sheet that lists every CSP gives a lower percentage than one that lists only the CSPs with a slab.
+            dfs_rows = [row for row in (dfs_control.get('rows') or []) if str(row.get('status') or '').upper() != 'NO_INCENTIVE_DUE']
             dfs_matched_controls = sum(1 for row in dfs_rows if row.get('status') == 'MATCHED')
             dfs_control_groups = len(dfs_rows)
             dfs_summary = dfs_control.get('summary') or {}

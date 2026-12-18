@@ -155,7 +155,7 @@ def resolved_dfs_headline_controls(rows, unresolved_source_rows: int = 0):
     PROVISIONAL when unresolved_source_rows > 0.
     """
     import re
-    all_rows = list(rows or [])
+    all_rows = [row for row in (rows or []) if str(row.get('status') or '').upper() != 'NO_INCENTIVE_DUE']   # nothing due and nothing paid: not a control
     if not _nn_int(unresolved_source_rows):
         matched = sum(1 for row in all_rows if str(row.get('status') or '').upper() == 'MATCHED')
         return matched, len(all_rows), bool(all_rows), 'READY' if all_rows else 'SOURCE_REQUIRED'

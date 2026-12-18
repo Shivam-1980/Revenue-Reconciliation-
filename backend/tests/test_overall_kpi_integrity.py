@@ -120,3 +120,14 @@ def test_five_star_rule_without_current_period_criteria_is_not_counted_as_matche
     result = calculate_five_star_incentive({})
     assert result.get('status') == 'EVIDENCE_REQUIRED'
     assert result.get('expected_amount') is None
+
+
+def test_dfs_rows_with_no_incentive_due_are_not_controls():
+    """A DFS sheet that lists every CSP must give the same headline as one that lists only CSPs with a slab."""
+    from app.services.control_kpi import resolved_dfs_headline_controls
+    slab_only = [{"csp_id": "1A850001", "status": "MATCHED"}, {"csp_id": "1A850002", "status": "MATCHED"}, {"csp_id": "1A850003", "status": "SHORT_PAID"}]
+    full_sheet = slab_only + [{"csp_id": f"1A8509{i:02d}", "status": "NO_INCENTIVE_DUE"} for i in range(40)]
+    assert resolved_dfs_headline_controls(slab_only) == (2, 3, True, "READY")
+    assert resolved_dfs_headline_controls(full_sheet) == resolved_dfs_headline_controls(slab_only)
+    assert resolved_dfs_headline_controls(full_sheet, unresolved_source_rows=1)[1] == 3
+    assert resolved_dfs_headline_controls([{"csp_id": "1A850900", "status": "NO_INCENTIVE_DUE"}]) == (0, 0, False, "SOURCE_REQUIRED")
