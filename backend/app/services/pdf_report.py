@@ -337,6 +337,13 @@ def _findings(s, bd, unx):
         if na:
             pts.append(f"<b>Not reconciled.</b> {rs(na)} ({na / tot * 100:.1f}%) of the BC commission is for {num(cov.get('data_not_available'))} products "
                        f"for which no transaction file or SBI monthly sheet is available, so it is reported but not verified.")
+    apy = s.get("apy_control_summary") or {}
+    if apy:
+        diff = f(apy.get("difference_bank_minus_expected"))
+        pts.append(f"<b>APY (paid quarterly).</b> {escape(str(s.get('apy_control_quarter') or ''))}: the enrolment sheet shows <b>{num(apy.get('achieved_total'))}</b> enrolments "
+                   f"({rs(f(apy.get('expected_commission_total')))} at Rs 60), the bank paid for <b>{num(apy.get('bc_count_total'))}</b> ({rs(f(apy.get('bc_commission_total')))}) "
+                   f"and took back {rs(abs(f(apy.get('recovery_total'))))}. Bank paid {rs(abs(diff))} {'less' if diff < 0 else 'more'} than the sheet implies; "
+                   f"{num(apy.get('short_paid') or 0)} CSPs short, {num(apy.get('not_paid') or 0)} not paid. The sheet is our own count, so this is a question for SBI.")
     if s.get("all_source_control_groups"):
         why = "; ".join(s.get("settlement_block_reasons") or [])
         pts.append(f"<b>Controls.</b> {pct(s.get('all_source_control_rate'), 2)} of controls matched ({num(s.get('all_source_control_matched_groups'))} of "

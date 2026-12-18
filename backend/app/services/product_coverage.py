@@ -59,11 +59,13 @@ def _source_names(result: pd.DataFrame) -> set[str]:
     return names
 
 
-def build_bc_product_coverage(commission: pd.DataFrame, result: pd.DataFrame, controls_not_shown=()) -> dict:
+def build_bc_product_coverage(commission: pd.DataFrame, result: pd.DataFrame, controls_not_shown=(), extra_control_types=()) -> dict:
     """One row per product in the BC report with its status, plus the counts shown on the dashboard.
 
     controls_not_shown: monthly-control products whose row is not drawn this month (for example the penalty row when the BC
     report has no penalised CSP). They are listed as "Data not available" instead of disappearing.
+    extra_control_types: products reconciled this month from a sheet that is only present sometimes (APY: the quarterly
+    enrolment sheet, when it matches the BC report that pays that quarter).
     """
     if commission is None or commission.empty or "transaction_type" not in commission.columns:
         return {"products": [], "total": 0, "reconciled": 0, "reconciled_commission": 0.0, "with_data": 0, "monthly_control": 0, "data_not_available": 0}
@@ -81,13 +83,14 @@ def build_bc_product_coverage(commission: pd.DataFrame, result: pd.DataFrame, co
     ).reset_index()
 
     source = _source_names(result)
+    extra = {str(t).strip().upper() for t in extra_control_types}
     products = []
     for _, row in grouped.iterrows():
         name = str(row["_type"])
         has_source = name in source or bool(SOURCE_ALIASES.get(name, set()) & source)
         if has_source:
             status = RECONCILED
-        elif name in MONTHLY_CONTROL_TYPES and name not in set(controls_not_shown):
+        elif (name in MONTHLY_CONTROL_TYPES or name in extra) and name not in set(controls_not_shown):
             status = MONTHLY_CONTROL
         else:
             status = DATA_NOT_AVAILABLE

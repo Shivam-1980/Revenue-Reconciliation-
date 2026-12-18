@@ -38,6 +38,7 @@ CACHEABLE = {
     "/api/upload/matm-incentive/reconciliation",
     "/api/upload/women-csp-incentive/reconciliation",
     "/api/upload/loan-lead-generation/reconciliation",
+    "/api/upload/apy-quarterly/reconciliation",
 }
 MAX_ENTRY_BYTES = 24 * 1024 * 1024
 MAX_ENTRIES = 80

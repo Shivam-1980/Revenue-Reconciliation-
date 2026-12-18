@@ -54,6 +54,8 @@ def _signature():
         'tab_incentive_metadata': data_dir / 'supplemental' / 'latest_tab_incentive_metadata.json',
         'loan_lead_generation': data_dir / 'supplemental' / 'latest_loan_lead_generation.csv',
         'loan_lead_generation_metadata': data_dir / 'supplemental' / 'latest_loan_lead_generation_metadata.json',
+        'apy_quarterly': data_dir / 'supplemental' / 'latest_apy_quarterly.csv',
+        'apy_quarterly_metadata': data_dir / 'supplemental' / 'latest_apy_quarterly_metadata.json',
     }
     for key, path in inputs.items():
         if path.exists() and path.is_file():
@@ -66,7 +68,7 @@ def _signature():
     engine_parts = []
     for name in ('reconciliation_engine.py', 'commission_engine.py', 'rate_master.py', 'transaction_processor.py',
                  'control_population.py', 'exception_engine.py', 'rural_commission.py', 'social_security_rules.py',
-                 'repeat_rule.py'):
+                 'repeat_rule.py', 'apy_reconciliation.py'):
         fp = svc / name
         try:
             engine_parts.append(file_sha256(fp) if fp.is_file() else '')
@@ -75,7 +77,7 @@ def _signature():
     sig['engine_source'] = '|'.join(engine_parts)
     for kind in ('transactions', 'commission', 'rate_master', 'csp_geography', 'rural_csp',
                  'social_security_counts', 'passbook_printing_counts', 'dfs_incentive',
-                 'women_csp_roster', 'tab_incentive', 'loan_lead_generation', 'expected_commission_rule'):
+                 'women_csp_roster', 'tab_incentive', 'loan_lead_generation', 'apy_quarterly', 'expected_commission_rule'):
         item = meta.get(kind) or {}
         sig[f'metadata_{kind}'] = {
             'sha256': item.get('sha256'),
@@ -973,6 +975,18 @@ def export(format:str=Query('xlsx',pattern='^(xlsx|csv)$')):
         except Exception as e:
             logger.exception('Export: rural commission sheet failed')
             pd.DataFrame([{'error':'Rural commission sheet unavailable; see server log.'}]).to_excel(w,index=False,sheet_name='Rural_Commission_Control')
+        # APY is paid quarterly: the bank's APY / APY RECOVERY lines against the quarterly enrolment sheet.
+        try:
+            from app.api.upload import apy_quarterly_reconciliation
+            _apy=apy_quarterly_reconciliation()
+            if _apy.get('status')=='READY':
+                pd.DataFrame([{**(_apy.get('summary') or {}),'quarter':_apy.get('quarter_label'),'paid_in':_apy.get('payment_label'),'note':_apy.get('note')}]).to_excel(w,index=False,sheet_name='APY_Summary')
+                _ar=pd.DataFrame(_apy.get('rows',[]))
+                _ar.to_excel(w,index=False,sheet_name='APY_Reconciliation')
+                if len(_ar) and 'claim_amount' in _ar: _ar[_ar['claim_amount']>0][['csp_id','csp_name','apy_achieved','bc_count','claim_enrolments','claim_amount','status']].to_excel(w,index=False,sheet_name='APY_Claim')
+        except Exception:
+            logger.exception('Export: APY sheet failed')
+            pd.DataFrame([{'error':'APY sheet unavailable; see server log.'}]).to_excel(w,index=False,sheet_name='APY_Control')
 
         if RM.exists():
             try: time_reconciliation(_with_geography(pd.read_csv(TX,low_memory=False),pd.read_csv(CM,low_memory=False),pd.read_csv(GEO) if GEO.exists() else None),pd.read_csv(CM,low_memory=False),pd.read_csv(RM,low_memory=False),'day',commission_date_granularity=(meta.get('commission') or {}).get('date_granularity') or 'date').to_excel(w,index=False,sheet_name='Daily_Reconciliation')

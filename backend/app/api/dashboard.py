@@ -659,6 +659,21 @@ def _summary_uncached():
     except Exception:
         matm_control_status = 'UNAVAILABLE'
 
+    # APY is paid once a quarter: it counts as reconciled only in the month whose BC report pays the uploaded quarter sheet.
+    apy_control = {'available': False, 'status': 'SOURCE_MISSING'}
+    try:
+        from app.api.upload import apy_quarterly_reconciliation, APY_PATH
+        if APY_PATH.exists():
+            apy_control = apy_quarterly_reconciliation()
+    except Exception:
+        apy_control = {'available': False, 'status': 'ERROR'}
+    apy_ready = bool(apy_control.get('available')) and apy_control.get('status') == 'READY'
+    _bc_types = cm['transaction_type'].astype(str).str.strip().str.upper() if 'transaction_type' in cm.columns else pd.Series(dtype=str)
+    _bc_amt = pd.to_numeric(cm['actual_commission'], errors='coerce').fillna(0) if 'actual_commission' in cm.columns else pd.Series(dtype=float)
+    apy_due = bool((_bc_types.isin(['APY', 'APY RECOVERY']) & _bc_amt.ne(0)).any())   # the bank paid APY this month
+    apy_summary_kpi = (apy_control.get('summary') or {}) if apy_ready else {}
+    apy_control_groups = int(apy_summary_kpi.get('control_groups') or 0)
+    apy_matched_controls = int(apy_summary_kpi.get('matched') or 0)
     all_source_matched, all_source_groups, all_source_rate = all_source_control_kpi(
         transaction_matched=count_match, transaction_groups=denominator,
         rural_matched=rural_matched_controls, rural_groups=rural_control_groups,
@@ -672,6 +687,7 @@ def _summary_uncached():
         loan_lead_groups=loan_lead_control_groups if loan_lead_control_status == 'READY' else 0,
         matm_matched=matm_matched_controls if matm_control_status == 'READY' else 0,
         matm_groups=matm_control_groups if matm_control_status == 'READY' else 0,
+        apy_matched=apy_matched_controls, apy_groups=apy_control_groups,
     )
     all_source_status, all_source_status_issues = all_source_kpi_status(
         transaction_groups=denominator,
@@ -682,6 +698,7 @@ def _summary_uncached():
         tab_ready=tab_control_status == 'READY' and tab_control_groups > 0,
         loan_lead_ready=loan_lead_control_status == 'READY' and loan_lead_control_groups > 0,
         matm_ready=matm_control_status == 'READY' and matm_control_groups > 0,
+        apy_ready=apy_ready and apy_control_groups > 0, apy_due=apy_due,
         unresolved_identity_rows=dfs_source_unresolved_rows,
         unresolved_source_rows=social_security_unresolved_source_rows,
     )
@@ -694,6 +711,7 @@ def _summary_uncached():
         *(['TAB Incentive'] if tab_control_status == 'READY' and tab_control_groups > 0 else []),
         *(['Loan Lead Generation'] if loan_lead_control_status == 'READY' and loan_lead_control_groups > 0 else []),
         *(['m-ATM Cash Incentive'] if matm_control_status == 'READY' and matm_control_groups > 0 else []),
+        *(['APY (quarterly)'] if apy_ready and apy_control_groups > 0 else []),
     ]
     # Rule 24 is a monthly CSP-level incentive, not a successful transaction type.
     # Include its eligible control population only in the explicitly extended
@@ -847,7 +865,7 @@ def _summary_uncached():
     # Every product the bank paid on this month, and whether we hold transaction data to reconcile it.
     from app.services.product_coverage import build_bc_product_coverage
     _hidden_controls = [] if int((penalty or {}).get('rows') or 0) > 0 else ['PENALTY FOR CSP INACTIVITY']
-    bc_product_coverage = build_bc_product_coverage(cm, r, _hidden_controls)
+    bc_product_coverage = build_bc_product_coverage(cm, r, _hidden_controls, ('APY', 'APY RECOVERY') if apy_ready else ())
 
     # ------------------------------------------------------------------
     # Source-count reconciliation control
@@ -1098,6 +1116,12 @@ def _summary_uncached():
       'rural_commission_source_status':rural_control.get('status'),
       'product_wise_commission':product_wise_commission,
       'bc_product_coverage':bc_product_coverage,
+      'apy_control_status':apy_control.get('status'),
+      'apy_control_matched_groups':apy_matched_controls,
+      'apy_control_groups':apy_control_groups,
+      'apy_control_summary':(apy_control.get('summary') if apy_ready else None),
+      'apy_control_quarter':(apy_control.get('quarter_label') if apy_ready else None),
+      'apy_control_message':apy_control.get('message'),
       'product_wise_commission_count':len(product_wise_commission),
       'product_commission_gross':product_commission_gross,
       'product_commission_penalty':product_commission_penalty,

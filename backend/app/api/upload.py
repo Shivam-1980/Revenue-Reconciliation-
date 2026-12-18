@@ -2228,3 +2228,63 @@ def loan_lead_generation_reconciliation():
         return build_reconciliation(df,commission_df,commission_meta)
     except Exception as e:
         return {'available':False,'status':'ERROR','message':str(e),'rows':[],'match_rows':[]}
+
+
+# Atal Pension Yojana: SBI pays the commission once a quarter (in the month after it ends), so APY is reconciled from the
+# quarter's CSP-wise enrolment sheet against the BC report that pays it. Rule and caveats: services/apy_reconciliation.py.
+APY_PATH=SUPPLEMENTAL/'latest_apy_quarterly.csv'
+APY_META=SUPPLEMENTAL/'latest_apy_quarterly_metadata.json'
+
+@router.post('/apy-quarterly')
+async def apy_quarterly(file: UploadFile = File(...), sheet_name: Optional[str] = Form(None)):
+    """Upload the quarter's CSP-wise APY enrolment sheet (APY Target / APY Achieved per month)."""
+    try:
+        from app.services.apy_reconciliation import parse_apy_sheet, PARSER_VERSION, RULE_ID, APY_RATE, month_label
+        content, sha = await _read(file, sheet_name, 'apy_quarterly')
+        if file.filename.lower().endswith('.xlsx'):
+            xl = excel_io.excel_file(content)
+            names = [sheet_name] if sheet_name in xl.sheet_names else xl.sheet_names
+            parsed = None; chosen = None; last_error = None
+            for nm in names:
+                grid = excel_io.read_excel(content, sheet_name=nm, header=None, engine='openpyxl')
+                for hdr in range(0, min(10, len(grid))):
+                    try: candidate = _frame_from_grid(grid, hdr)
+                    except Exception: continue
+                    try: parsed = parse_apy_sheet(candidate, file.filename); chosen = nm; break
+                    except ValueError as exc:
+                        last_error = exc
+                        if 'needs' not in str(exc): raise      # a real data problem (duplicates, bad IDs...): report it, do not scan on
+                if parsed: break
+            if not parsed: raise HTTPException(400, str(last_error) if last_error else 'No sheet with CSP Code and APY Achieved columns was found.')
+        else:
+            parsed = parse_apy_sheet(pd.read_csv(BytesIO(content), low_memory=False), file.filename); chosen = None
+        out, info = parsed
+        _atomic_csv(out, APY_PATH)
+        APY_META.write_text(json.dumps({'filename':file.filename,'sha256':sha,'sheet_name':chosen,'periods':info['periods'],'rows':len(out),'summary':info,
+                                        'rule_id':RULE_ID,'rate_per_enrolment':APY_RATE,'parser_version':PARSER_VERSION},indent=2,default=str),encoding='utf-8')
+        set_metadata_key('apy_quarterly',{'filename':file.filename,'sha256':sha,'periods':info['periods'],'rows':len(out),'uploaded_at':datetime.now(timezone.utc).isoformat()})
+        clear_cache()
+        quarter=f"{month_label(info['periods'][0])} - {month_label(info['periods'][-1])}"
+        return _response({'file_type':'apy_quarterly','filename':file.filename,'sheet_name':chosen,'saved':True,
+                          'validation':{'valid':True,'rows':info['csp_count'],'periods':info['periods'],'quarter':quarter,'paid_in':month_label(info['payment_period']),
+                                        'enrolments_in_sheet':info['achieved_total'],'achieved_by_period':info['achieved_by_period'],
+                                        'rate_per_enrolment':APY_RATE,'rule_id':RULE_ID,'warnings':info['warnings'],
+                                        'note':f'APY for {quarter} is paid in the {month_label(info["payment_period"])} BC report; upload that report to compare.'}})
+    except HTTPException: raise
+    except ValueError as e: raise HTTPException(400,f'APY upload failed: {_user_message(e)}')
+    except Exception as e: log.exception('APY quarterly upload failed'); raise HTTPException(400,f'APY upload failed: {_user_message(e)}')
+
+@router.get('/apy-quarterly/reconciliation')
+def apy_quarterly_reconciliation():
+    if not APY_PATH.exists():
+        return {'available':False,'status':'SOURCE_MISSING','message':'Upload the quarterly APY enrolment sheet.','rows':[],'match_rows':[]}
+    try:
+        from app.services.apy_reconciliation import build_reconciliation
+        src=pd.read_csv(APY_PATH,dtype={'csp_id':str},low_memory=False)
+        commission_path=CM/'latest_commission.csv'
+        commission_df=pd.read_csv(commission_path,dtype={'csp_id':str},low_memory=False) if commission_path.exists() else pd.DataFrame()
+        return _response(build_reconciliation(src,commission_df,(load_metadata().get('commission') or {})))
+    except Exception as e:
+        log.exception('APY reconciliation failed')
+        return {'available':False,'status':'ERROR','message':_user_message(e),'rows':[],'match_rows':[]}
+

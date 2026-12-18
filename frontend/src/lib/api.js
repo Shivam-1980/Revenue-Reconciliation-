@@ -7,7 +7,10 @@ export const API_BASE = RAW_API_BASE === "same-origin" ? "" : (RAW_API_BASE || `
 
 export const friendlyApiError = (error, action = "request") => {
   const message = String(error?.message || error || "");
-  if (/failed to fetch|networkerror|load failed|fetch failed/i.test(message)) {
+  // Only the browser's own network-error texts mean "cannot connect". They START the message ("Failed to fetch", "NetworkError when
+  // attempting to fetch resource", Safari "Load failed"). A server reply such as "APY upload failed: duplicate CSP IDs" also contains
+  // "load failed" inside "upload failed" and must be shown as it is, not as a connection problem.
+  if (/^\s*(failed to fetch|networkerror|load failed|fetch failed)/i.test(message)) {
     return `Cannot connect to the Revenue Reconciliation backend while trying to ${action}. ${API_BASE ? `The backend API at ${API_BASE} is not responding. Close any duplicate project windows, run start.bat from the extracted project folder, and wait for READY. If it still fails, run diagnostics_backend.bat and inspect backend_runtime.log.` : "The server is not responding. Check your connection, wait a moment and try again, or contact your administrator."} The selected file has not been confirmed as uploaded; retry only after the health URL opens.`;
   }
   return message || `The backend could not ${action}. Check the backend window for details.`;

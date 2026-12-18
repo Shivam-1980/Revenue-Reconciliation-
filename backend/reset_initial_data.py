@@ -40,7 +40,8 @@ def main():
             'latest_csp_identity_crosswalk.csv', 'latest_csp_identity_crosswalk_metadata.json',
             'latest_tab_incentive_counts.csv', 'latest_tab_incentive_metadata.json',
             'latest_matm_incentive_counts.csv', 'latest_matm_incentive_metadata.json',
-            'latest_loan_lead_generation.csv', 'latest_loan_lead_generation_metadata.json'
+            'latest_loan_lead_generation.csv', 'latest_loan_lead_generation_metadata.json',
+            'latest_apy_quarterly.csv', 'latest_apy_quarterly_metadata.json'
         ],
         'audit': ['latest_condition_audit.csv', 'latest_condition_summary.json'],  # Preserve the durable audit/history source across clean starts.
         'processing': ['processing_snapshot.json'],
@@ -61,7 +62,7 @@ def main():
         'transactions': None, 'commission': None, 'rate_master': None,
         'csp_geography': None, 'rural_csp': None,
         'social_security_counts': None, 'passbook_printing_counts': None,
-        'dfs_incentive': None, 'women_csp_roster': None, 'tab_incentive': None, 'matm_incentive': None, 'loan_lead_generation': None,
+        'dfs_incentive': None, 'women_csp_roster': None, 'tab_incentive': None, 'matm_incentive': None, 'loan_lead_generation': None, 'apy_quarterly': None,
         'expected_commission_rule': {
             'filename': 'SBI_Expected_Commission_Rule.xlsx',
             'sheet_name': 'Consolidated Commission Master',

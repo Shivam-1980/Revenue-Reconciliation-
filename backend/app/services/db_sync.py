@@ -52,7 +52,7 @@ FIXED_SOURCES = {
 META_KEYS = {
     "social_security_counts": "social_security_counts", "passbook_printing_counts": "passbook_printing_counts",
     "dfs_incentive_counts": "dfs_incentive", "women_csp_roster": "women_csp_roster", "tab_incentive_counts": "tab_incentive",
-    "matm_incentive_counts": "matm_incentive", "loan_lead_generation": "loan_lead_generation",
+    "matm_incentive_counts": "matm_incentive", "loan_lead_generation": "loan_lead_generation", "apy_quarterly": "apy_quarterly",
 }
 TX_COLUMNS = ("transaction_id", "csp_id", "transaction_type", "amount", "transaction_date", "status")
 CM_COLUMNS = ("csp_id", "transaction_type", "actual_commission", "report_base")

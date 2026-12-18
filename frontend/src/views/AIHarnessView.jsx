@@ -2,6 +2,39 @@ import React from "react";
 import { AlertTriangle, RefreshCw, ShieldCheck, Sparkles, SearchCheck } from "lucide-react";
 import { CardHeader, Insight } from "../components/common.jsx";
 import { fmt } from "../lib/format.js";
+import { API_BASE } from "../lib/api.js";
+
+async function assistantCall(path, body) {
+  const r = await fetch(`${API_BASE}/api/ai-harness/assistant/${path}`, {method: body ? "POST" : "GET", headers: body ? {"Content-Type": "application/json"} : undefined, body: body ? JSON.stringify(body) : undefined});
+  let d = {}; try { d = await r.json(); } catch { /* non-JSON error page */ }
+  if (!r.ok) throw new Error(d.detail || `The assistant answered with an error (${r.status}).`);
+  return d;
+}
+
+// Optional LLM helper. It explains and drafts text only; every number in an answer is checked against the engine result on the server.
+function AssistantPanel({cases}) {
+  const [st, setSt] = React.useState(null);
+  const [busy, setBusy] = React.useState("");
+  const [out, setOut] = React.useState(null);
+  const [err, setErr] = React.useState("");
+  React.useEffect(() => { assistantCall("status").then(setSt).catch(() => setSt({enabled: false, message: "Assistant status is not available."})); }, []);
+  const run = async (key, path, body) => { setBusy(key); setErr(""); setOut(null); try { setOut({...(await assistantCall(path, body)), title: key}); } catch (e) { setErr(e.message); } finally { setBusy(""); } };
+  const on = !!st?.enabled;
+  return <div className="card">
+    <CardHeader title="AI helper (optional)" subtitle="Explains differences and drafts notes. It never calculates, never changes data, and never sends anything."/>
+    <p className="muted">{st ? st.message : "Checking…"}{on ? ` Model: ${st.model}.` : ""}</p>
+    {on ? <div className="head-actions" style={{display:"flex",flexWrap:"wrap",gap:8}}>
+      <button className="secondary-btn" disabled={!!busy || !(cases||[]).length} onClick={() => run("Draft note to the bank", "bank-note", {limit: 10})}>{busy === "Draft note to the bank" ? "Drafting…" : "Draft note to the bank (top 10)"}</button>
+      {(cases||[]).slice(0, 5).map(c => <button key={c.case_id} className="secondary-btn" disabled={!!busy} onClick={() => run(`Explain ${c.case_id}`, "explain", {case_id: c.case_id})}>{busy === `Explain ${c.case_id}` ? "Explaining…" : `Explain ${c.csp_id || c.case_id}`}</button>)}
+    </div> : null}
+    {err ? <p className="error-text">{err}</p> : null}
+    {out ? <div style={{marginTop:12}}>
+      <strong>{out.title}</strong> <span className="muted">· AI-generated draft · please read before using</span>
+      <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontSize:13,marginTop:8}}>{out.text}</pre>
+      <p className="muted">Figures in this text were checked against the engine result. CSP ids were replaced by tokens before sending. Nothing was sent to the bank.</p>
+    </div> : null}
+  </div>;
+}
 
 export function AIHarnessView({report,busy,error,onRun,onRunTool,toolResult,toolBusy}) {
   const priorityCounts = report?.agent_summary?.priority_counts || {};
@@ -18,6 +51,7 @@ export function AIHarnessView({report,busy,error,onRun,onRunTool,toolResult,tool
         <span className="muted">Phase 2 · deterministic triage · no external LLM configured</span>
       </div>
       {error?<p className="error-text">{error}</p>:null}
+      <AssistantPanel cases={report?.cases}/>
       <div className="card">
         <CardHeader title="Read-only investigation tools" subtitle="Use the existing deterministic services through the allow-listed tool interface."/>
         <div className="head-actions" style={{display:"flex",flexWrap:"wrap",gap:8}}>

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, CircleDollarSign, Download, Search, Settings2, ShieldCheck, Filter, TrendingUp, Upload, X, Database, SearchCheck, Gauge, Clock3, WalletCards } from "lucide-react";
 import { Cell, PieChart, Pie, ResponsiveContainer, Tooltip } from "recharts";
 import { fmt } from "../lib/format.js";
-import { DfsReconciliationPanel, MatmIncentivePanel, PassbookPrintingPanel, WomenCspIncentivePanel } from "./IncentivePanels.jsx";
+import { ApyQuarterlyPanel, DfsReconciliationPanel, MatmIncentivePanel, PassbookPrintingPanel, WomenCspIncentivePanel } from "./IncentivePanels.jsx";
 
 // Export: the PDF report is the readable summary of the month; the Excel workbook holds every row.
 function ExportMenu({ onPdf, onExcel, pdfBusy, exportBusy }) {
@@ -23,7 +23,7 @@ function ExportMenu({ onPdf, onExcel, pdfBusy, exportBusy }) {
   </div>;
 }
 
-export function ReconciliationView({matmCommission,passbookCommission,historicalWomenCspIncentive,viewingHistory,ruralCommission,dfsCommission,tabCommission,loanLeadCommission,summary,uploadSources,dataError,cspData,typeData,sourceTypeData,sourceTypeTotal,exceptions,pieData,search,setSearch,csp,type,status,apiVersion,onShowFilters,onExport,onExportPdf,pdfBusy=false,exportBusy=false,onNavigate,periodKey=null}) {
+export function ReconciliationView({apyCommission,matmCommission,passbookCommission,historicalWomenCspIncentive,viewingHistory,ruralCommission,dfsCommission,tabCommission,loanLeadCommission,summary,uploadSources,dataError,cspData,typeData,sourceTypeData,sourceTypeTotal,exceptions,pieData,search,setSearch,csp,type,status,apiVersion,onShowFilters,onExport,onExportPdf,pdfBusy=false,exportBusy=false,onNavigate,periodKey=null}) {
   const money2 = n => `₹${new Intl.NumberFormat('en-IN',{maximumFractionDigits:2}).format(Number(n||0))}`;
   const money0 = n => `₹${new Intl.NumberFormat('en-IN',{maximumFractionDigits:0}).format(Number(n||0))}`;
   const compact = n => new Intl.NumberFormat('en-IN',{notation:'compact',maximumFractionDigits:1}).format(Number(n||0));
@@ -118,6 +118,11 @@ export function ReconciliationView({matmCommission,passbookCommission,historical
   // The bank lists each loan product as its own line; show one row per product when the BC report has them.
   const loanLeadBcProducts = (Array.isArray(summary?.bc_product_coverage?.products) ? summary.bc_product_coverage.products : []).filter(p => /LOAN LEAD GENERATION$/.test(String(p.product||'').toUpperCase()) && p.status === 'MONTHLY_CONTROL');
   const loanLeadSummary = loanLeadCommission?.summary || {};
+  // APY is paid once a quarter: the bank's APY / APY RECOVERY lines are compared with the quarter's enrolment sheet (not with transactions).
+  const apySummary = summary?.apy_control_summary || null;
+  const apyBcProducts = (Array.isArray(summary?.bc_product_coverage?.products) ? summary.bc_product_coverage.products : []).filter(p => /^APY( RECOVERY)?$/.test(String(p.product||'').toUpperCase()) && p.status === 'MONTHLY_CONTROL');
+  const showApyInTypeTable = apyBcProducts.length > 0 && (type === 'All Transaction Types' || /^APY/.test(String(type).toUpperCase()))
+    && (!search || 'apy atal pension yojana recovery'.includes(search.trim().toLowerCase()));
   const showTabInTypeTable = (type === 'All Transaction Types' || type === 'TAB FINANCIAL TRANSACTION INCENTIVE' || type === 'TAB Incentive')
     && (!search || 'tab financial transaction incentive'.includes(search.trim().toLowerCase()) || 'tab incentive'.includes(search.trim().toLowerCase()));
   // Monthly printer reimbursement is a non-transactional SBI incentive, but it
@@ -158,7 +163,7 @@ export function ReconciliationView({matmCommission,passbookCommission,historical
   // they are listed separately so the table lines up with the BC report, and the bank paying nothing for them is still visible.
   const sourceOnlyTypes = visibleTypes.filter(r => r.reportBaseTotal == null && r.reportCommissionTotal == null && Number(r.txns || 0) > 0);
   const bcLinkedTypes = visibleTypes.filter(r => !sourceOnlyTypes.includes(r));
-  const typeTableCount = noDataProducts.length + bcLinkedTypes.length + (showRuralInTypeTable ? 1 : 0) + (showDfsInTypeTable ? 1 : 0) + (showWomenInTypeTable ? 1 : 0) + (showTabInTypeTable ? 1 : 0) + (showLoanLeadInTypeTable ? Math.max(1, loanLeadBcProducts.length) : 0) + (showPrinterReimbursementInTypeTable ? 1 : 0) + (showMatmInTypeTable ? 1 : 0) + (showPenaltyInTypeTable ? 1 : 0);
+  const typeTableCount = noDataProducts.length + bcLinkedTypes.length + (showRuralInTypeTable ? 1 : 0) + (showDfsInTypeTable ? 1 : 0) + (showWomenInTypeTable ? 1 : 0) + (showTabInTypeTable ? 1 : 0) + (showLoanLeadInTypeTable ? Math.max(1, loanLeadBcProducts.length) : 0) + (showApyInTypeTable ? apyBcProducts.length : 0) + (showPrinterReimbursementInTypeTable ? 1 : 0) + (showMatmInTypeTable ? 1 : 0) + (showPenaltyInTypeTable ? 1 : 0);
   const topCsps = [...visibleCsps].sort((a,b)=>Math.abs(Number(b.variance||0))-Math.abs(Number(a.variance||0))).slice(0,8);
   const topTypes = [...visibleTypes].sort((a,b)=>Number(b.txns||0)-Number(a.txns||0)).slice(0,8);
   const maxType = Math.max(1,...topTypes.map(x=>Number(x.txns||0)));
@@ -216,6 +221,7 @@ export function ReconciliationView({matmCommission,passbookCommission,historical
           <span><b>PMJJBY/PMSBY</b> {summary?.social_security_control_status === 'READY' ? `${fmt(summary?.social_security_matched_controls || 0)} / ${fmt(summary?.social_security_control_groups || 0)}` : (summary?.social_security_control_status || 'N/A')}</span>
           <span><b>Passbook Printing</b> {summary?.passbook_printing_control_status === 'READY' ? `${fmt(summary?.passbook_printing_matched_controls || 0)} / ${fmt(summary?.passbook_printing_control_groups || 0)}` : (summary?.passbook_printing_control_status || 'N/A')}</span>
           <span><b>Women CSP Rule 24</b> {summary?.women_csp_control_status === 'READY' ? `${fmt(summary?.women_csp_matched_controls || 0)} matched / ${fmt(summary?.women_csp_control_groups || 0)} eligible/paid controls` : (summary?.women_csp_control_status || 'N/A')}</span>
+          {apySummary && <span><b>APY (quarterly)</b> {fmt(apySummary.matched || 0)} / {fmt(apySummary.control_groups || 0)} CSPs match the enrolment sheet · included in the uploaded-control rate</span>}
           <span><b>Loan Lead Generation</b> {summary?.loan_lead_control_groups > 0 ? `${fmt(summary?.loan_lead_control_matched_groups || 0)} / ${fmt(summary?.loan_lead_control_groups || 0)} controls · ${summary?.loan_lead_control_status || 'PROVISIONAL'}` : (summary?.loan_lead_control_status || 'SOURCE_REQUIRED')}</span>
         </div>}
       </div>
@@ -362,6 +368,16 @@ export function ReconciliationView({matmCommission,passbookCommission,historical
             <td>N/A<small>Amount variance blocked until sanction base + GST treatment verified</small></td>
             <td><span className="rr-type-status warn">Sanction data required<small>Details below</small></span></td>
           </tr>)}
+          {showApyInTypeTable && apyBcProducts.map(p => { const isRecovery = /RECOVERY/.test(String(p.product).toUpperCase()); return <tr key={`apy-${p.product}`} className="rr-rural-monthly-control">
+            <td><b>{p.product}</b><small>{isRecovery ? 'Earlier APY payments taken back by the bank' : `Atal Pension Yojana · paid quarterly on ${fmt(p.csp_count || 0)} CSPs`}</small></td>
+            <td>{isRecovery ? (apySummary ? fmt(apySummary.recovery_csp_count || 0) : 'N/A') : fmt(apySummary?.achieved_total || 0)}<small>{isRecovery ? 'CSPs with a recovery (earlier enrolments)' : 'enrolments in the quarterly APY sheet'}</small></td>
+            <td>{p.bc_count==null ? 'N/A' : fmt(p.bc_count)}<small>BC count</small></td>
+            <td>{isRecovery || !apySummary ? 'N/A' : `${Number(apySummary.count_difference_bc_minus_sheet||0)>0?'+':''}${fmt(apySummary.count_difference_bc_minus_sheet||0)}`}<small>{isRecovery ? '' : 'bank count − sheet'}</small></td>
+            <td>{isRecovery || !apySummary ? 'N/A' : money2(apySummary.expected_commission_total)}<small>{isRecovery ? (apySummary?.recovery_rate_avg!=null ? `avg ₹${Math.abs(apySummary.recovery_rate_avg)} per enrolment taken back` : '') : `sheet enrolments × ₹60 (SBI band ₹60–75)`}</small></td>
+            <td>{p.bc_commission==null ? 'N/A' : signed(p.bc_commission)}<small>BC commission</small></td>
+            <td>{isRecovery || !apySummary ? 'N/A' : signed(apySummary.difference_bank_minus_expected)}<small>{isRecovery ? (apySummary ? `net of APY ${signed(apySummary.net_paid_total)}` : 'shown apart, not netted') : (apySummary ? `claim ${money2(apySummary.claim_amount||0)} on ${fmt(apySummary.claim_csp_count||0)} CSPs` : 'details in the APY panel below')}</small></td>
+            <td><span className={`rr-type-status ${!isRecovery && apySummary && Math.abs(Number(apySummary.difference_bank_minus_expected||0))<0.011 ? 'good' : 'warn'}`}>{isRecovery ? (apySummary?.recovery_rate_off_count ? `${fmt(apySummary.recovery_rate_off_count)} CSP rate(s) ≠ ₹60` : 'Recovery at ₹60 rate') : (apySummary && Math.abs(Number(apySummary.difference_bank_minus_expected||0))<0.011 ? 'Matches the sheet' : `${fmt((apySummary?.short_paid||0)+(apySummary?.not_paid||0))} CSPs paid less than the sheet`)}<small>{isRecovery ? 'Earlier quarter sheet needed to verify' : 'Differences are for SBI to explain'}</small></span></td>
+          </tr>; })}
           {showLoanLeadInTypeTable && loanLeadBcProducts.length===0 && <tr key="loan-lead-generation-control" className="rr-rural-monthly-control">
             <td><b>LOAN LEAD GENERATION</b><small>SBI commission on sanction limit · Home/Vehicle 0.50%, Mudra 0.25%, Personal/P-Segment Gold/Agri Gold 0.10% + GST</small></td>
             <td>{loanLeadAvailable ? fmt(loanLeadSummary.rows || 0) : 'N/A'}<small>{loanLeadAvailable ? `${fmt(loanLeadSummary.unique_lead_count || 0)} unique leads · ${(loanLeadSummary.periods || []).join(', ')}` : (loanLeadCommission?.message || 'Upload current-period Loan Lead sheet')}</small></td>
@@ -479,5 +495,6 @@ export function ReconciliationView({matmCommission,passbookCommission,historical
     <WomenCspIncentivePanel historicalData={historicalWomenCspIncentive} viewingHistory={viewingHistory} />
     <PassbookPrintingPanel data={passbookCommission} viewingHistory={viewingHistory} />
     <MatmIncentivePanel historicalData={viewingHistory ? matmCommission : null} viewingHistory={viewingHistory} />
+    <ApyQuarterlyPanel historicalData={viewingHistory ? apyCommission : null} viewingHistory={viewingHistory} />
   </div>;
 }

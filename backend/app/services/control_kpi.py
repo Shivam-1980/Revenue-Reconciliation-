@@ -68,6 +68,7 @@ def all_source_control_kpi(
     tab_matched: int = 0, tab_groups: int = 0,
     loan_lead_matched: int = 0, loan_lead_groups: int = 0,
     matm_matched: int = 0, matm_groups: int = 0,
+    apy_matched: int = 0, apy_groups: int = 0,
 ) -> Tuple[int, int, Optional[float]]:
     """Combine non-overlapping current-period source controls for the headline KPI.
 
@@ -83,10 +84,11 @@ def all_source_control_kpi(
         dfs_matched, dfs_groups, social_security_matched, social_security_groups,
         passbook_matched, passbook_groups, tab_matched, tab_groups,
         loan_lead_matched, loan_lead_groups, matm_matched, matm_groups,
+        apy_matched, apy_groups,
     ]
     v = [_nn_int(x) for x in values]
-    matched = v[0] + v[2] + v[4] + v[6] + v[8] + v[10] + v[12] + v[14]
-    groups = v[1] + v[3] + v[5] + v[7] + v[9] + v[11] + v[13] + v[15]
+    matched = v[0] + v[2] + v[4] + v[6] + v[8] + v[10] + v[12] + v[14] + v[16]
+    groups = v[1] + v[3] + v[5] + v[7] + v[9] + v[11] + v[13] + v[15] + v[17]
     rate = round(matched / groups * 100, 2) if groups else None
     return matched, groups, rate
 
@@ -109,6 +111,7 @@ def all_source_kpi_status(
     transaction_groups: int, rural_ready: bool, dfs_ready: bool,
     social_security_ready: bool, passbook_ready: bool, tab_ready: bool,
     loan_lead_ready: bool = False, matm_ready: bool = False,
+    apy_ready: bool = False, apy_due: bool = False,
     unresolved_identity_rows: int = 0, unresolved_source_rows: int = 0,
 ) -> tuple[str, list[str]]:
     """Describe completeness of the all-source KPI without hiding missing sources.
@@ -128,6 +131,8 @@ def all_source_kpi_status(
         'Loan Lead Generation': bool(loan_lead_ready),
         'm-ATM Cash Incentive': bool(matm_ready),
     }
+    if apy_due:   # APY is paid once a quarter: it is expected only in the month whose BC report carries APY lines
+        expected['APY (quarterly)'] = bool(apy_ready)
     missing = [name for name, ready in expected.items() if not ready]
     quality_issues = []
     if _nn_int(unresolved_identity_rows) > 0:

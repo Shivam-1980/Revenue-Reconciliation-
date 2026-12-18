@@ -212,7 +212,8 @@ def archive_current_reconciliation(request: Request = None):
                          ("women_csp_incentive", upload.women_csp_incentive_reconciliation),
                          ("tab_commission", upload.tab_incentive_reconciliation),
                          ("matm_commission", upload.matm_incentive_reconciliation),
-                         ("loan_lead_commission", upload.loan_lead_generation_reconciliation)]:
+                         ("loan_lead_commission", upload.loan_lead_generation_reconciliation),
+                         ("apy_commission", upload.apy_quarterly_reconciliation)]:
             try: supplemental[name] = fn()
             except Exception as exc: supplemental[name] = {"available": False, "status": "NOT_AVAILABLE", "message": type(exc).__name__}
         from app.api.reconciliation import TX
@@ -221,7 +222,7 @@ def archive_current_reconciliation(request: Request = None):
             "period_key": key, "period_label": label,
             "saved_at": datetime.now(timezone.utc).isoformat(),
             "source_filenames": {k: (meta.get(k) or {}).get("filename") for k in ("transactions", "commission", "rate_master")},
-            "source_metadata": {k: _safe(meta.get(k)) for k in ("transactions", "commission", "rate_master", "csp_geography", "rural_csp", "social_security_counts", "passbook_printing_counts", "dfs_incentive", "women_csp_roster", "tab_incentive", "matm_incentive", "loan_lead_generation")},
+            "source_metadata": {k: _safe(meta.get(k)) for k in ("transactions", "commission", "rate_master", "csp_geography", "rural_csp", "social_security_counts", "passbook_printing_counts", "dfs_incentive", "women_csp_roster", "tab_incentive", "matm_incentive", "loan_lead_generation", "apy_quarterly")},
             "summary": {**summary, "historical_detail_level": "full"},
             "csp": csp, "transaction_types": transaction_types, "csp_type": csp_type,
             "exceptions": exceptions, "successful_transaction_types": successful_types,
