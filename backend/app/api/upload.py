@@ -2003,6 +2003,9 @@ async def tab_incentive(file: UploadFile = File(...), sheet_name: Optional[str] 
         detail_total = float(df.loc[valid_detail,'tab_financial_transactions'].sum())
         is_total_label = df['csp_id'].astype(str).str.strip().str.upper().isin({'TOTAL','GRAND TOTAL','SUBTOTAL','OVERALL TOTAL'})
         summary_footer = df['tab_financial_transactions'].notna() & df['tab_financial_transactions'].eq(detail_total) & (detail_total > 0) & ((df['period'].isna() & df['csp_id'].eq('')) | (is_total_label & ~df['csp_id'].str.match(r'^1A85\d{4}$',na=False)))
+        # A 'Total' row whose formulas were never calculated (saved without cached values) has no count at all: nothing to verify and
+        # nothing to lose, so it is a footer too. A Total row WITH a count that differs from the detail sum is still rejected below.
+        summary_footer = summary_footer | (is_total_label & df['tab_financial_transactions'].isna() & ~df['csp_id'].str.match(r'^1A85\d{4}$',na=False))
         if summary_footer.any():
             df = df.loc[~summary_footer].copy()
         invalid=df['period'].isna() | ~df['csp_id'].str.match(r'^1A85\d{4}$',na=False) | df['tab_financial_transactions'].isna() | (df['tab_financial_transactions']<0) | (df['tab_financial_transactions']%1!=0)
@@ -2106,7 +2109,7 @@ async def loan_lead_generation(file: UploadFile = File(...), sheet_name: Optiona
                     except Exception: continue
                     test=_clean_supplement_columns(test)
                     cols=set(test.columns)
-                    if (('lead_id' in cols or 'leadid' in cols) and ('loan_type' in cols or 'loan_product' in cols) and ('csp_code' in cols or 'csp_id' in cols)):
+                    if (('lead_id' in cols or 'leadid' in cols) and ('loan_type' in cols or 'loan_product' in cols or 'lead_type' in cols) and ('csp_code' in cols or 'csp_id' in cols)):
                         frames=[test]; chosen=nm; header_row=hdr; break
                     # Count-only monthly sheet: one row per CSP with "MTD Loan Lead Count <month>" (no lead-level rows).
                     if ('csp_code' in cols or 'csp_id' in cols) and any(str(c).startswith('mtd_loan_lead_count') for c in cols):
@@ -2152,7 +2155,7 @@ async def loan_lead_generation(file: UploadFile = File(...), sheet_name: Optiona
                 raw['period'] = _month_from_text(tab_period_columns[0])
         df,mapped=_alias_columns(raw,{
             'lead_id':['lead_id','leadid','application_id','reference_number'],
-            'lead_date':['lead_date','date','created_date','created_on'],
+            'lead_date':['lead_date','date','created_date','created_on','date_created','lead_created_date','lead_created_on'],
             'loan_type':['loan_type','loan_product','product_type','lead_type'],
             'status':['status_latest','latest_status','status','lead_status'],
             'csp_id':['csp_code','csp_id','csp_code_new','csp'],
@@ -2174,7 +2177,7 @@ async def loan_lead_generation(file: UploadFile = File(...), sheet_name: Optiona
         if 'csp_name' not in df: df['csp_name']=''
         df['csp_name']=df['csp_name'].fillna('').astype(str).str.strip()
         if 'lead_date' in df:
-            df['lead_date']=pd.to_datetime(df['lead_date'],errors='coerce',dayfirst=True)
+            df['lead_date']=parse_date_series(df['lead_date'])        # ISO dates first: dayfirst=True read 2026-11-03 as 2026-03-11
             df['period']=df['lead_date'].dt.strftime('%Y-%m')
         else:
             df['lead_date']=pd.NaT
