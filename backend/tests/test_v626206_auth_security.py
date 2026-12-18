@@ -99,7 +99,7 @@ def test_old_code_verification_endpoints_are_gone_and_open_nothing(env):
 
 
 def test_status_reports_no_second_step(env):
-    assert TestClient(app).get("/api/auth/status").json()["two_factor"] == "none"
+    assert TestClient(app).get("/api/auth/status").json()["two_factor"] == "totp_optional"
     assert "two_factor_disabled" not in sign_in(env).json()
 
 

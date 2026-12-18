@@ -224,6 +224,7 @@ def _audit(conn, user_id, org_id, event, detail):
 class LoginRequest(BaseModel):
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=1, max_length=256)
+    otp: str | None = Field(default=None, max_length=20)      # authenticator code or recovery code, only for accounts that switched two-step on
 
 
 _DUMMY_HASH = ps._password_hash(secrets.token_urlsafe(16))
@@ -247,6 +248,15 @@ def login(body: LoginRequest, request: Request, response: Response):
                    {"email": email, "ip": client_ip(request), "locked": bool(locked_until)})
             conn.commit()
             raise HTTPException(status_code=401, detail="Invalid email or password.")
+        from app import two_factor
+        if two_factor.is_enabled(conn, user["id"]):
+            if not (body.otp or "").strip():
+                raise HTTPException(status_code=401, detail=two_factor.CODE_REQUIRED)       # password was right; ask for the code (not a failure)
+            if not two_factor.verify_login_code(conn, user["id"], body.otp):
+                locked_until = _record_failure(conn, key, now)
+                _audit(conn, user["id"], user["organization_id"], "auth.login_failed", {"email": email, "ip": client_ip(request), "reason": "two_step_code", "locked": bool(locked_until)})
+                conn.commit()
+                raise HTTPException(status_code=401, detail="The two-step code is not correct.")
         _clear_failures(conn, key)
         if ps.needs_rehash(user["password_hash"]):
             try:    # upgrade an older, cheaper hash now that the password is known

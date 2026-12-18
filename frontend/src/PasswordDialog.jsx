@@ -57,6 +57,15 @@ export function PasswordDialog({ apiBase, user, onClose, onPasswordChanged }) {
     } catch (_) { setMsg({ bad: true, text: "Cannot connect to the backend." }); } finally { setBusy(false); }
   };
 
+  const resetTwoStep = async () => {
+    setMsg(null); setBusy(true);
+    try {
+      const r = await fetch(`${apiBase}/api/auth/users/${encodeURIComponent(target)}/reset-2fa`, { method: "POST", headers: json });
+      if (!r.ok) return setMsg({ bad: true, text: await detail(r, "Could not reset two-step sign-in.") });
+      const d = await r.json(); setMsg({ text: `Two-step sign-in switched off for ${d.email}. They can sign in with their password and switch it on again.` });
+    } catch (_) { setMsg({ bad: true, text: "Cannot connect to the backend." }); } finally { setBusy(false); }
+  };
+
   // Rendered straight into <body>: inside the sticky top bar its fixed position is trapped by that bar and it slides behind the page.
   return createPortal(<div style={box} role="dialog" aria-modal="true" aria-label="Password">
     <div style={card}>
@@ -64,8 +73,13 @@ export function PasswordDialog({ apiBase, user, onClose, onPasswordChanged }) {
         <h2 style={{ margin: 0, fontSize: 18, color: "#0f172a" }}>Password</h2>
         <button type="button" onClick={onClose} aria-label="Close" style={{ background: "none", border: 0, fontSize: 22, cursor: "pointer", color: "#0f172a" }}>×</button>
       </div>
+      {!isAdmin && <div style={{ display: "flex", gap: 8, margin: "12px 0", flexWrap: "wrap" }}>
+        <button type="button" onClick={() => { setTab("mine"); setMsg(null); }} style={tabBtn(tab === "mine")}>Change my password</button>
+        <button type="button" onClick={() => { setTab("2fa"); setMsg(null); }} style={tabBtn(tab === "2fa")}>Two-step sign-in</button>
+      </div>}
       {isAdmin && <div style={{ display: "flex", gap: 8, margin: "12px 0", flexWrap: "wrap" }}>
         <button type="button" onClick={() => { setTab("mine"); setMsg(null); setTemp(""); }} style={tabBtn(tab === "mine")}>Change my password</button>
+        <button type="button" onClick={() => { setTab("2fa"); setMsg(null); setTemp(""); }} style={tabBtn(tab === "2fa")}>Two-step sign-in</button>
         <button type="button" onClick={() => { setTab("reset"); setMsg(null); }} style={tabBtn(tab === "reset")}>Reset a user's password</button>
       </div>}
       {tab === "mine" && <form onSubmit={changeMine}>
@@ -82,9 +96,52 @@ export function PasswordDialog({ apiBase, user, onClose, onPasswordChanged }) {
         </select></label>
         <label style={label}>New password (optional)<input type="text" autoComplete="off" value={chosen} onChange={e => setChosen(e.target.value)} style={input}/></label>
         <button type="submit" style={{ ...btn, opacity: 1 }} disabled={busy || !target}>{busy ? "Resetting…" : "Reset password"}</button>
+        <button type="button" style={{ ...btn, marginLeft: 8, background: "#fff", color: "#0f766e" }} disabled={busy || !target} onClick={resetTwoStep}>Reset their two-step sign-in</button>
         {temp && <div style={note(false)}>Temporary password (copy it now, it is not shown again):<br/><strong style={{ fontFamily: "monospace", userSelect: "all" }}>{temp}</strong></div>}
       </form>}
+      {tab === "2fa" && <TwoStep apiBase={apiBase} setMsg={setMsg}/>}
       {msg && <div role="status" style={note(msg.bad)}>{msg.text}</div>}
     </div>
   </div>, document.body);
+}
+
+
+/** Switch two-step sign-in (authenticator app) on or off for my own account. */
+function TwoStep({ apiBase, setMsg }) {
+  const [st, setSt] = useState(null); const [setup, setSetup] = useState(null); const [code, setCode] = useState("");
+  const [codes, setCodes] = useState(null); const [pw, setPw] = useState(""); const [busy, setBusy] = useState(false);
+  const json = { "Content-Type": "application/json" };
+  const load = () => fetch(`${apiBase}/api/auth/2fa/status`).then(r => r.ok ? r.json() : null).then(setSt).catch(() => setSt(null));
+  useEffect(() => { load(); }, [apiBase]);
+  const call = async (path, body, ok) => {
+    setBusy(true); setMsg(null);
+    try {
+      const r = await fetch(`${apiBase}/api/auth/2fa/${path}`, { method: "POST", headers: json, body: body ? JSON.stringify(body) : undefined });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) return setMsg({ bad: true, text: typeof d.detail === "string" ? d.detail : "That did not work." });
+      ok(d);
+    } catch (_) { setMsg({ bad: true, text: "Cannot connect to the backend." }); } finally { setBusy(false); }
+  };
+  if (!st) return <p style={{ fontSize: 13 }}>Loading…</p>;
+  if (codes) return <div>
+    <div style={note(false)}>Two-step sign-in is on. Save these recovery codes now. Each works once if you lose your phone. They are not shown again.</div>
+    <pre style={{ fontFamily: "monospace", fontSize: 14, userSelect: "all", background: "#f1f5f9", padding: 10, borderRadius: 8 }}>{codes.join("\n")}</pre>
+    <button type="button" style={btn} onClick={() => { setCodes(null); setSetup(null); setCode(""); load(); }}>I saved them</button>
+  </div>;
+  if (st.enabled) return <form onSubmit={e => { e.preventDefault(); call("disable", { password: pw, code }, () => { setMsg({ text: "Two-step sign-in is off." }); setPw(""); setCode(""); load(); }); }}>
+    <p style={{ fontSize: 13 }}>Two-step sign-in is <strong>on</strong> ({st.recovery_codes_left} recovery codes left). To switch it off enter your password and a current code.</p>
+    <label style={label}>Password<input type="password" autoComplete="current-password" value={pw} onChange={e => setPw(e.target.value)} style={input}/></label>
+    <label style={label}>Code from the app (or a recovery code)<input value={code} onChange={e => setCode(e.target.value)} style={input} inputMode="numeric"/></label>
+    <button type="submit" style={btn} disabled={busy || !pw || !code}>Switch off</button>
+  </form>;
+  if (!setup) return <div>
+    <p style={{ fontSize: 13 }}>Adds a 6-digit code from an authenticator app (Google Authenticator, Microsoft Authenticator, Authy) to your password sign-in. Currently <strong>off</strong>.</p>
+    <button type="button" style={btn} disabled={busy} onClick={() => call("setup", null, d => setSetup(d))}>Set up</button>
+  </div>;
+  return <form onSubmit={e => { e.preventDefault(); call("enable", { code }, d => setCodes(d.recovery_codes)); }}>
+    <p style={{ fontSize: 13 }}>1. In the authenticator app choose <em>Enter a setup key</em> (time based) and type this key:</p>
+    <pre style={{ fontFamily: "monospace", fontSize: 15, userSelect: "all", background: "#f1f5f9", padding: 10, borderRadius: 8, overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{setup.secret}</pre>
+    <label style={label}>2. Enter the 6-digit code the app shows<input value={code} onChange={e => setCode(e.target.value)} style={input} inputMode="numeric" autoComplete="one-time-code"/></label>
+    <button type="submit" style={btn} disabled={busy || code.trim().length < 6}>Switch on</button>
+  </form>;
 }

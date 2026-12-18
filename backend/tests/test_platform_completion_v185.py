@@ -6,7 +6,7 @@ from app.services import platform_worker
 def test_oidc_status_exposes_no_secret_and_reports_no_second_step():
     data = platform_security.oidc_config_status()
     assert "configured" in data
-    assert data["two_factor"] == "none"
+    assert data["two_factor"] == "totp_optional"
     assert "OIDC_CLIENT_SECRET" in data["missing_variables"] or isinstance(data["configured"], bool)
     assert "secret_value" not in str(data).lower()
 

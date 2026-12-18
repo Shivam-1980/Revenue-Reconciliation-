@@ -144,7 +144,7 @@ class LoginRequest(BaseModel):
 @router.get("/status")
 def platform_status():
     """Expose capability status without revealing secrets or user records."""
-    return {"auth_mode": AUTH_MODE, "two_factor": "none",
+    return {"auth_mode": AUTH_MODE, "two_factor": "totp_optional",
             "database": "postgresql" if USE_POSTGRES else "sqlite_local_or_metadata", "tenant_isolation": "not_ready_for_hosted_business_routes"}
 
 
@@ -460,7 +460,7 @@ def oidc_config_status():
     # A display hint only, for the sign-in button label/icon; never used for anything security-relevant
     # (the real identity check is the provider's own signed token, verified in oidc_callback).
     provider = "google" if "accounts.google.com" in issuer else "microsoft" if "microsoftonline.com" in issuer else "sso"
-    return {"configured": not missing, "missing_variables": missing, "two_factor": "none", "provider": provider,
+    return {"configured": not missing, "missing_variables": missing, "two_factor": "totp_optional", "provider": provider,
             "login_endpoint": "/api/auth/oidc/login", "callback_endpoint": "/api/auth/oidc/callback",
             "account_policy": "OIDC identities must map to an active pre-provisioned platform user."}
 

@@ -123,6 +123,8 @@ export function AuthGate({ apiBase, children }) {
 function LoginScreen({ apiBase, notice, ssoError, onSignedIn }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [otp, setOtp] = useState("");
+  const [needOtp, setNeedOtp] = useState(false);     // set when the server says this account uses two-step sign-in
   const [showForgot, setShowForgot] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(ssoError || "");
@@ -142,10 +144,14 @@ function LoginScreen({ apiBase, notice, ssoError, onSignedIn }) {
   const submitPassword = async e => {
     e.preventDefault(); setBusy(true); setError("");
     try {
-      const r = await fetch(`${apiBase}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: email.trim(), password }) });
-      if (!r.ok) throw new Error(await readError(r, "Sign-in failed."));
+      const r = await fetch(`${apiBase}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: email.trim(), password, ...(needOtp && otp.trim() ? { otp: otp.trim() } : {}) }) });
+      if (!r.ok) {
+        const msg = await readError(r, "Sign-in failed.");
+        if (msg === "TWO_STEP_CODE_REQUIRED") { setNeedOtp(true); throw new Error("Enter the 6-digit code from your authenticator app (or a recovery code)."); }
+        throw new Error(msg);
+      }
       const d = await r.json();
-      setPassword("");
+      setPassword(""); setOtp(""); setNeedOtp(false);
       onSignedIn(d.user, d.csrf_token);
     } catch (err) {
       setError(/failed to fetch/i.test(err.message) ? (apiBase ? "The reconciliation service is not reachable. Make sure start.bat is running." : "The reconciliation service is not reachable. Please try again shortly or contact your administrator.") : err.message);
@@ -175,7 +181,11 @@ function LoginScreen({ apiBase, notice, ssoError, onSignedIn }) {
           <input id="auth-email" type="email" autoComplete="username" required value={email} onChange={e => setEmail(e.target.value)} disabled={busy} autoFocus/>
           <label htmlFor="auth-password">Password</label>
           <input id="auth-password" type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} disabled={busy}/>
-          <button className="auth-primary" type="submit" disabled={busy || !email || !password}>{busy ? <LoaderCircle className="auth-spin" size={16}/> : null}Sign in</button>
+          {needOtp && <>
+            <label htmlFor="auth-otp">Two-step code</label>
+            <input id="auth-otp" inputMode="numeric" autoComplete="one-time-code" placeholder="6-digit code or recovery code" value={otp} onChange={e => setOtp(e.target.value)} disabled={busy} autoFocus/>
+          </>}
+          <button className="auth-primary" type="submit" disabled={busy || !email || !password || (needOtp && !otp.trim())}>{busy ? <LoaderCircle className="auth-spin" size={16}/> : null}Sign in</button>
           <button type="button" className="auth-forgot" aria-expanded={showForgot} onClick={() => setShowForgot(v => !v)}
             style={{ background: "none", border: 0, padding: 0, marginTop: 10, color: "inherit", textDecoration: "underline", cursor: "pointer", fontSize: 13 }}>Forgot password?</button>
           {showForgot && <div className="auth-notice" role="note" style={{ marginTop: 8 }}>

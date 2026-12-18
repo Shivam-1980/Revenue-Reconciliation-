@@ -15,7 +15,7 @@ from app.response_cache import ResponseCacheMiddleware
 import hmac
 from app.api import upload
 from app.api import source_data,reconciliation,dashboard,processing,audit,operational,ai_harness,platform_jobs,agent_gateway,tenant_business,reconciliation_history
-from app import platform_security, security_core, database
+from app import platform_security, security_core, database, two_factor
 from app.api import database_api, agent_v1
 from app.services import db_sync
 
@@ -340,6 +340,7 @@ app.include_router(migration_restore.router, prefix="/api/migration", tags=["One
 app.include_router(database_api.router, prefix="/api/database", tags=["Database"])
 app.include_router(agent_v1.router, prefix="/api/agent/v1", tags=["Agent API v1"])
 app.include_router(platform_security.router, prefix="/api/auth", tags=["Authentication"])
+app.include_router(two_factor.router, prefix="/api/auth", tags=["Authentication"])
 app.include_router(platform_jobs.router, prefix="/api/platform/jobs", tags=["Background Jobs"])
 app.include_router(tenant_business.router, prefix="/api/tenant-workspace", tags=["Tenant Workspace"])
 app.include_router(agent_gateway.router, prefix="/api/agent", tags=["Scoped Agent API"])
@@ -437,4 +438,4 @@ def clear_current_workspace_data(request: Request):
         raise HTTPException(status_code=500, detail="Could not clear current workspace data. Details are in backend_runtime.log.")
 
 @app.get("/api/version")
-def version(): return {"version":"62.6.217-prod-audited","source":"current-uploaded-files","ai_harness":"2.0.0-phase2-investigation-agent","platform_auth":"sqlite_local_or_postgres_metadata","platform_jobs":"durable_queue_foundation","two_factor":"none","read_only":READ_ONLY,"single_org":SINGLE_ORG}
+def version(): return {"version":"62.6.217-prod-audited","source":"current-uploaded-files","ai_harness":"2.0.0-phase2-investigation-agent","platform_auth":"sqlite_local_or_postgres_metadata","platform_jobs":"durable_queue_foundation","two_factor":"totp_optional","read_only":READ_ONLY,"single_org":SINGLE_ORG}
