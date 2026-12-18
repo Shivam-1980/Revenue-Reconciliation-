@@ -199,7 +199,7 @@ _pool = None
 
 
 def _workers() -> int:
-    wanted = os.getenv("EKO_XLSX_WORKERS", "").strip()
+    wanted = (os.getenv("XLSX_WORKERS") or os.getenv("EKO_XLSX_WORKERS") or "").strip()   # XLSX_WORKERS: the hosting platform reserves EKO_* names
     return max(0, int(wanted)) if wanted.isdigit() else min(6, max(0, (os.cpu_count() or 1) - 2))
 
 
