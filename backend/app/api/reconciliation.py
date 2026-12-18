@@ -1034,3 +1034,10 @@ def export(format:str=Query('xlsx',pattern='^(xlsx|csv)$')):
                 ws.column_dimensions[get_column_letter(col[0].column)].width=min(max(max_len+2,10),45)
     out.seek(0)
     return StreamingResponse(out,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename=revenue_reconciliation_audit_report.xlsx'})
+
+@router.get('/penalty-details')
+def penalty_details_current():
+    """The penalty / deduction lines behind the dashboard's Penalty card, for the month now in the workspace."""
+    from app.api.reconciliation_history import penalty_details_for
+    return penalty_details_for(None)
+

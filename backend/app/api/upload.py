@@ -282,7 +282,18 @@ def _bc_workbook_source_controls(content, selected_df):
                 if not code or code == 'NAN':
                     continue
                 amt = pd.to_numeric(pr.get('PENALTY AMOUNT'), errors='coerce'); real = pd.to_numeric(pr.get('REALISED PENALTY'), errors='coerce')
-                pen_rows.append({'csp_id': code, 'penalty_amount': None if pd.isna(amt) else float(amt), 'realised_penalty': None if pd.isna(real) else float(real)})
+                def _txt(v):
+                    return None if pd.isna(v) else re.sub(r'\s+', ' ', str(v)).strip()
+                pen_rows.append({'csp_id': code, 'csp_name': _txt(pr.get('CSP NAME')), 'bc_code': _txt(pr.get('BC CODE')), 'bc_name': _txt(pr.get('BC NAME')),
+                                 'penalty_amount': None if pd.isna(amt) else float(amt), 'realised_penalty': None if pd.isna(real) else float(real)})
+        # Circle-wise penalty recovered (from the BC workbook's own circle statement), for the penalty details view.
+        circle_pen_rows = []
+        for _, cr in circle.iterrows():
+            gs = pd.to_numeric(cr.get('PENALTY REC FROM GS TAXABLE COMM'), errors='coerce'); ngs = pd.to_numeric(cr.get('PENALTY REC FROM NON GS TAXABLE COMM'), errors='coerce')
+            gs = 0.0 if pd.isna(gs) else float(gs); ngs = 0.0 if pd.isna(ngs) else float(ngs)
+            if gs or ngs:
+                cn = cr.get('CIRCLE NAME')
+                circle_pen_rows.append({'circle': None if pd.isna(cn) else str(cn).strip(), 'penalty_from_gs_taxable_comm': gs, 'penalty_from_non_gs_taxable_comm': ngs, 'total': round(gs + ngs, 2)})
         pen_amount = total(penalty, 'PENALTY AMOUNT')
         pen_realised = total(penalty, 'REALISED PENALTY')
         tol = 0.01
@@ -294,6 +305,7 @@ def _bc_workbook_source_controls(content, selected_df):
             'inactive_penalty_amount': round(pen_amount, 4),
             'inactive_penalty_realised': round(pen_realised, 4),
             'inactive_penalty_rows': pen_rows,
+            'circle_penalty_rows': circle_pen_rows,
             'gross_minus_penalty': round(csp_total - pen_realised, 4),
             'payment_vs_circle_difference': round(pay_total - circle_total, 4),
             'gross_control_difference': round(csp_total - (pay_total + pen_realised), 4),

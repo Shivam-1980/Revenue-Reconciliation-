@@ -429,6 +429,63 @@ def history_detail(period_key: str):
     return Response(content=body, media_type="application/json")
 
 
+def _controls_of(meta: dict) -> dict:
+    cm = (meta or {}).get("commission") or {}
+    return cm.get("workbook_source_controls") or (cm.get("validation") or {}).get("workbook_source_controls") or {}
+
+
+def penalty_details_for(period_key: str | None) -> dict:
+    """Penalty / deduction lines of the current workspace (period_key None) or of a saved month, from its BC workbook."""
+    from app.services import penalty_details as pd_
+    if period_key is None:
+        from app.api.reconciliation import CM
+        meta = load_metadata()
+        raw = None
+        for name in ("latest_commission_raw.csv", "latest_commission.csv"):
+            f = CM.parent / name
+            if f.is_file():
+                raw = pd_.read_commission_csv(f.read_bytes())
+                break
+        cm = meta.get("commission") or {}
+        pa = None
+        try:
+            from app.api import dashboard
+            pa = (dashboard.summary() or {}).get("penalty_assessment")
+        except Exception:
+            pa = None
+        pa = pa or {}
+        return pd_.build(raw, _controls_of(meta), filename=cm.get("filename"), period="current",
+                         fallback_amount=pa.get("amount"), fallback_rows=pa.get("rows"))
+    if not PERIOD_RE.fullmatch(period_key):
+        raise HTTPException(status_code=400, detail="Invalid period key.")
+    snap = _load_snapshot(period_key)
+    summ = snap.get("summary") or {}
+    pa = summ.get("penalty_assessment") or {}
+    meta = (snap.get("source_metadata") and {"commission": (snap.get("source_metadata") or {}).get("commission")}) or {}
+    raw = None
+    try:
+        from app.services import period_store
+        files = period_store.read_period_files(period_key, ("commissions/latest_commission_raw.csv", "commissions/latest_commission.csv", "upload_metadata.json"))
+        raw = pd_.read_commission_csv(files.get("commissions/latest_commission_raw.csv") or files.get("commissions/latest_commission.csv"))
+        if files.get("upload_metadata.json"):
+            stored_meta = json.loads(files["upload_metadata.json"])
+            if _controls_of(stored_meta):
+                meta = stored_meta
+    except (KeyError, ValueError):
+        pass
+    except Exception:
+        logger.exception("Could not read the stored month %s for penalty details", period_key)
+    cm = meta.get("commission") or {}
+    out = pd_.build(raw, _controls_of(meta), filename=cm.get("filename") or (snap.get("source_filenames") or {}).get("commission"), period=period_key,
+                    fallback_amount=summ.get("penalty_amount", pa.get("amount")), fallback_rows=pa.get("rows"))
+    return out
+
+
+@router.get("/{period_key}/penalty-details")
+def saved_month_penalty_details(period_key: str):
+    return penalty_details_for(period_key)
+
+
 _FORMULA_PREFIXES = ("=", "+", "-", "@")
 
 

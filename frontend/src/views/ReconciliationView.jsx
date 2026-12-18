@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, CircleDollarSign, Download, Search, Settings2, ShieldCheck, Filter, TrendingUp, Upload, X, Database, SearchCheck, Gauge, Clock3, WalletCards } from "lucide-react";
 import { Cell, PieChart, Pie, ResponsiveContainer, Tooltip } from "recharts";
 import { fmt } from "../lib/format.js";
+import { PenaltyDetailsDialog } from "./PenaltyDetailsDialog.jsx";
 import { ApyQuarterlyPanel, DfsReconciliationPanel, MatmIncentivePanel, PassbookPrintingPanel, WomenCspIncentivePanel } from "./IncentivePanels.jsx";
 
 // Export: the PDF report is the readable summary of the month; the Excel workbook holds every row.
@@ -24,6 +25,10 @@ function ExportMenu({ onPdf, onExcel, pdfBusy, exportBusy }) {
 }
 
 export function ReconciliationView({apyCommission,matmCommission,passbookCommission,historicalWomenCspIncentive,viewingHistory,ruralCommission,dfsCommission,tabCommission,loanLeadCommission,summary,uploadSources,dataError,cspData,typeData,sourceTypeData,sourceTypeTotal,exceptions,pieData,search,setSearch,csp,type,status,apiVersion,onShowFilters,onExport,onExportPdf,pdfBusy=false,exportBusy=false,onNavigate,periodKey=null}) {
+  const [showPenalty,setShowPenalty]=useState(false);
+  const openPenalty=()=>setShowPenalty(true);
+  const penaltyKey=e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); openPenalty(); } };
+  const clickable={role:'button',tabIndex:0,onClick:openPenalty,onKeyDown:penaltyKey,style:{cursor:'pointer'},title:'Click to see which CSPs were penalised'};
   const money2 = n => `₹${new Intl.NumberFormat('en-IN',{maximumFractionDigits:2}).format(Number(n||0))}`;
   const money0 = n => `₹${new Intl.NumberFormat('en-IN',{maximumFractionDigits:0}).format(Number(n||0))}`;
   const compact = n => new Intl.NumberFormat('en-IN',{notation:'compact',maximumFractionDigits:1}).format(Number(n||0));
@@ -233,7 +238,7 @@ export function ReconciliationView({apyCommission,matmCommission,passbookCommiss
     <section className="rr-kpis">
       <div className="rr-kpi"><div className="rr-kpi-icon blue"><Database size={18}/></div><span>Total transaction amount</span><strong>{money0(transactionAmount)}</strong><small>Successful transaction source</small></div>
       <div className="rr-kpi"><div className="rr-kpi-icon teal"><CircleDollarSign size={18}/></div><span>Successful transactions</span><strong>{fmt(successful)}</strong><small>{fmt(successful)} source rows</small></div>
-      <div className="rr-kpi"><div className="rr-kpi-icon red"><TrendingUp size={18}/></div><span>Penalty / deduction</span><strong>{penalty==null?'N/A':money2(penalty)}</strong><small>{penalty==null?'Evidence unavailable':'Verified from BC source'}</small></div>
+      <div className="rr-kpi" {...clickable}><div className="rr-kpi-icon red"><TrendingUp size={18}/></div><span>Penalty / deduction</span><strong>{penalty==null?'N/A':money2(penalty)}</strong><small>{penalty==null?'Evidence unavailable':'Verified from BC source · click for details'}</small></div>
       <div className="rr-kpi"><div className="rr-kpi-icon indigo"><WalletCards size={18}/></div><span>BC net payable</span><strong>{netPayable==null?'N/A':money2(netPayable)}</strong><small>Gross commission less verified penalty</small></div>
     </section>
 
@@ -258,7 +263,7 @@ export function ReconciliationView({apyCommission,matmCommission,passbookCommiss
         <div className="rr-card-head"><div><span className="rr-overline">BC SETTLEMENT BRIDGE</span><h3>Gross commission → penalty → net payable</h3><p>Direct control from the uploaded BC workbook. Penalty is shown separately and is never mixed into transaction commission reconciliation.</p></div><span className={`rr-status ${summary?.penalty_assessment?.is_verified?'good':'warn'}`}>{summary?.penalty_assessment?.is_verified?'Verified':'Evidence required'}</span></div>
         <div className="rr-bridge-grid">
           <div className="rr-financial-number"><span>BC gross commission</span><b>{grossCommission==null?'N/A':money2(grossCommission)}</b><small>Uploaded BC source control</small></div>
-          <div className="rr-financial-number penalty"><span>Penalty / deduction</span><b>{penalty==null?'N/A':`−${money2(penalty)}`}</b><small>{summary?.penalty_assessment?.source || 'Penalty evidence required'}</small></div>
+          <div className="rr-financial-number penalty" {...clickable}><span>Penalty / deduction</span><b>{penalty==null?'N/A':`−${money2(penalty)}`}</b><small>{summary?.penalty_assessment?.source || 'Penalty evidence required'}</small></div>
           <div className="rr-financial-number emphasis"><span>BC net payable</span><b>{netPayable==null?'N/A':money2(netPayable)}</b><small>Gross commission − verified penalty</small></div>
         </div>
         <div className="rr-control-foot"><span><ShieldCheck size={14}/> Workbook internal control: <b>{summary?.bc_workbook_internal_control_status || 'N/A'}</b></span><span>Transaction value: <b>{money2(transactionAmount)}</b></span></div>
@@ -272,7 +277,7 @@ export function ReconciliationView({apyCommission,matmCommission,passbookCommiss
       </div>
       <div className="rr-product-summary">
         <div className="rr-financial-number"><span>Total BC commission</span><b>{productGross==null?'N/A':money2(productGross)}</b><small>Gross amount reported by BC</small></div>
-        <div className="rr-financial-number penalty"><span>Penalty / deduction</span><b>{productPenalty==null?'N/A':`−${money2(productPenalty)}`}</b><small>Excluded from product commission total</small></div>
+        <div className="rr-financial-number penalty" {...clickable}><span>Penalty / deduction</span><b>{productPenalty==null?'N/A':`−${money2(productPenalty)}`}</b><small>Excluded from product commission total</small></div>
         <div className="rr-financial-number emphasis"><span>Total commission after penalty</span><b>{productNet==null?'N/A':money2(productNet)}</b><small>Gross commission − verified penalty</small></div>
       </div>
       <div className="rr-product-table-wrap">
@@ -491,6 +496,7 @@ export function ReconciliationView({apyCommission,matmCommission,passbookCommiss
     </section>
 
     <section className="rr-card rr-audit-banner"><div className="rr-audit-icon"><ShieldCheck size={21}/></div><div><span className="rr-overline">AUDITABILITY</span><h3>Every number remains traceable to the uploaded sources and approved SBI rules.</h3><p>Use Reconciliation and Audit & Reports for source fingerprints, rule evidence and exportable control totals.</p></div><button className="rr-btn rr-primary" onClick={onExport}><Download size={15}/> Export audit workbook</button></section>
+    {showPenalty && <PenaltyDetailsDialog periodKey={viewingHistory && periodKey && periodKey!=='current' ? periodKey : null} monthLabel={viewingHistory && periodKey && periodKey!=='current' ? periodKey : ''} onClose={()=>setShowPenalty(false)} />}
     <DfsReconciliationPanel historicalData={viewingHistory ? dfsCommission : null} viewingHistory={viewingHistory} />
     <WomenCspIncentivePanel historicalData={historicalWomenCspIncentive} viewingHistory={viewingHistory} />
     <PassbookPrintingPanel data={passbookCommission} viewingHistory={viewingHistory} />

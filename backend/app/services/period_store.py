@@ -208,6 +208,32 @@ def _safe_member(name: str) -> bool:
     return parts[1].lower().endswith((".csv", ".json"))
 
 
+def read_period_files(period_key: str, members: tuple) -> dict:
+    """Read a few files of a saved month straight from its stored bundle, without touching the workspace.
+
+    Returns {member: bytes} for the members that exist in the bundle. KeyError when the month has no stored bundle;
+    ValueError when the bundle cannot be decrypted or fails its checksum.
+    """
+    with database.get_engine().connect() as conn:
+        row = conn.execute(select(period_workspaces).where(period_workspaces.c.period_key == period_key)).mappings().first()
+    if not row:
+        raise KeyError(period_key)
+    try:
+        blob = crypto_store.decrypt_bytes(bytes(row["archive"]))
+    except crypto_store.DecryptionError as exc:
+        raise ValueError(f"The saved month could not be decrypted ({exc}).")
+    if hashlib.sha256(blob).hexdigest() != row["archive_sha256"]:
+        raise ValueError("The saved month in the database is damaged (checksum mismatch).")
+    out = {}
+    with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+        names = set(zf.namelist())
+        for m in members:
+            if m in names and _safe_member(m):
+                out[m] = zf.read(m)
+    return out
+
+
+
 def restore_period(period_key: str) -> dict:
     with WORKSPACE_LOCK:
         return _restore_period_locked(period_key)
