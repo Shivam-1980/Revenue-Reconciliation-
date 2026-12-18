@@ -181,6 +181,22 @@ def _source_quality_errors(meta):
     if rv.get('errors'): errors.extend([str(x) for x in rv.get('errors',[])])
     return errors
 
+def _commission_label_problem(ts, te, cs, ce, filename):
+    """The BC report's own dates are missing but its file name names a month outside the transaction months."""
+    if cs and ce or not (ts and te and filename):
+        return None
+    from app.api.upload import _month_from_text
+    label = _month_from_text(filename)
+    if not label:
+        return None
+    first, last = str(ts)[:7], str(te)[:7]
+    if first <= label <= last:
+        return None
+    months = first if first == last else f'{first} to {last}'
+    return (f'BC report month mismatch: the BC commission file "{filename}" is for {label}, but the transactions are for {months}. '
+            f'Upload the BC report of {months}, or the transaction file of {label}.')
+
+
 def _period_coverage_problem(ts, te, cs, ce):
     """Return a source-period problem when commission does not cover transactions."""
     if not all([ts, te, cs, ce]):
@@ -337,6 +353,13 @@ def reconciliation_status():
     period_coverage_problem=_period_coverage_problem(tx_start,tx_end,cm_start,cm_end)
     if period_coverage_problem:
         readiness_errors.append(period_coverage_problem)
+    # The SBI BC workbook carries no dates, so the period checks above cannot see a BC report of another month. Its file name does
+    # say the month (e.g. "... OCT-26.xlsx"): a different month than the transactions would silently reconcile one month's
+    # transactions against another month's commission.
+    label_problem=_commission_label_problem(tx_start,tx_end,cm_start,cm_end,cm_meta.get('filename'))
+    if label_problem:
+        period_coverage_problem=period_coverage_problem or label_problem
+        readiness_errors.append(label_problem)
 
     ready=required_files_present and all(sources[k] for k in ('transactions','commission','rate_master')) and not readiness_errors
     cached=read_cached(_signature()) if ready else None
@@ -371,6 +394,10 @@ def _warm_trace_cache():
 def run(request: Request = None):
     # Reuse the deterministic result when every source hash and the engine version
     # are unchanged. Upload endpoints invalidate the cache whenever a source changes.
+    _m=load_metadata(); _tx=_m.get('transactions') or {}; _cm=_m.get('commission') or {}
+    _label=_commission_label_problem(_tx.get('period_start'),_tx.get('period_end'),_cm.get('period_start'),_cm.get('period_end'),_cm.get('filename'))
+    if _label:
+        raise HTTPException(status_code=400,detail=_label)       # also enforced here: the button is only a hint, the API can be called directly
     cache_hit = read_cached(_signature()) is not None
     r=load_result(force=False)
     meta=load_metadata()
